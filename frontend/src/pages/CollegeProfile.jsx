@@ -1,0 +1,210 @@
+import { useEffect, useState } from "react";
+import { AlertCircle, Building2, CheckCircle2, Lock, Save } from "lucide-react";
+import LoadingSpinner from "../components/common/LoadingSpinner";
+import { useAuth } from "../context/AuthContext";
+import { collegeApi, extractErrorMessage } from "../services/api";
+
+export default function CollegeProfile() {
+  const { setCollege } = useAuth();
+  const [profile, setProfile] = useState(null);
+  const [form, setForm] = useState({
+    college_name: "",
+    college_email: "",
+    admin_name: "",
+    address: "",
+    city: "",
+    state: "",
+  });
+
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const [success, setSuccess] = useState("");
+
+  useEffect(() => {
+    let active = true;
+    async function load() {
+      setLoading(true);
+      try {
+        const res = await collegeApi.getMe();
+        if (!active) return;
+        setProfile(res);
+        setCollege(res);
+        setForm({
+          college_name: res.college_name || "",
+          college_email: res.college_email || "",
+          admin_name: res.admin_name || "",
+          address: res.address || "",
+          city: res.city || "",
+          state: res.state || "",
+        });
+      } catch (err) {
+        if (active) setError(extractErrorMessage(err, "Unable to load college profile."));
+      } finally {
+        if (active) setLoading(false);
+      }
+    }
+    load();
+    return () => {
+      active = false;
+    };
+  }, [setCollege]);
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    setSaving(true);
+    setError("");
+    setSuccess("");
+    try {
+      const updated = await collegeApi.updateMe(form);
+      setProfile(updated);
+      setCollege(updated);
+      setSuccess("College profile updated successfully.");
+    } catch (err) {
+      setError(extractErrorMessage(err, "Failed to update college profile."));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  if (loading) {
+    return <LoadingSpinner label="Loading college profile..." />;
+  }
+
+  return (
+    <div className="max-w-4xl mx-auto space-y-6">
+      <div>
+        <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-forest uppercase tracking-wide">
+          <Building2 className="h-3.5 w-3.5" />
+          Institution Details
+        </span>
+        <h1 className="font-display text-2xl sm:text-3xl font-bold text-ink mt-1">
+          College Profile
+        </h1>
+      </div>
+
+      <form onSubmit={handleSubmit} className="eco-card p-6 sm:p-7 space-y-5">
+        {error && (
+          <div className="flex items-start gap-2.5 rounded-xl border border-red-200 bg-red-50 p-3.5 text-sm text-red-700">
+            <AlertCircle className="h-4.5 w-4.5 shrink-0 mt-0.5" />
+            <span>{error}</span>
+          </div>
+        )}
+
+        {success && (
+          <div className="flex items-start gap-2.5 rounded-xl border border-emerald-200 bg-emerald-50 p-3.5 text-sm text-forest">
+            <CheckCircle2 className="h-4.5 w-4.5 shrink-0 mt-0.5" />
+            <span>{success}</span>
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div>
+            <label className="block text-xs font-semibold text-sage-muted mb-1.5">
+              College Code (Locked)
+            </label>
+            <div className="relative">
+              <input
+                type="text"
+                readOnly
+                disabled
+                value={profile?.college_code || ""}
+                className="eco-input bg-sage/40 text-sage-muted cursor-not-allowed pr-9"
+              />
+              <Lock className="h-4 w-4 text-sage-muted absolute right-3 top-1/2 -translate-y-1/2" />
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-sage-muted mb-1.5">
+              Administrator Login Email (Locked)
+            </label>
+            <div className="relative">
+              <input
+                type="email"
+                readOnly
+                disabled
+                value={profile?.admin_email || ""}
+                className="eco-input bg-sage/40 text-sage-muted cursor-not-allowed pr-9"
+              />
+              <Lock className="h-4 w-4 text-sage-muted absolute right-3 top-1/2 -translate-y-1/2" />
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-ink mb-1.5">College Name</label>
+            <input
+              type="text"
+              required
+              value={form.college_name}
+              onChange={(e) => setForm((p) => ({ ...p, college_name: e.target.value }))}
+              className="eco-input"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-ink mb-1.5">Official College Email</label>
+            <input
+              type="email"
+              required
+              value={form.college_email}
+              onChange={(e) => setForm((p) => ({ ...p, college_email: e.target.value }))}
+              className="eco-input"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-ink mb-1.5">Administrator Name</label>
+            <input
+              type="text"
+              required
+              value={form.admin_name}
+              onChange={(e) => setForm((p) => ({ ...p, admin_name: e.target.value }))}
+              className="eco-input"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-ink mb-1.5">Address</label>
+            <input
+              type="text"
+              required
+              value={form.address}
+              onChange={(e) => setForm((p) => ({ ...p, address: e.target.value }))}
+              className="eco-input"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-ink mb-1.5">City</label>
+            <input
+              type="text"
+              required
+              value={form.city}
+              onChange={(e) => setForm((p) => ({ ...p, city: e.target.value }))}
+              className="eco-input"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-ink mb-1.5">State</label>
+            <input
+              type="text"
+              required
+              value={form.state}
+              onChange={(e) => setForm((p) => ({ ...p, state: e.target.value }))}
+              className="eco-input"
+            />
+          </div>
+        </div>
+
+        <div className="flex justify-end pt-2">
+          <button type="submit" disabled={saving} className="eco-btn-primary">
+            <Save className="h-4 w-4" />
+            <span>{saving ? "Saving..." : "Save College Profile"}</span>
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}
