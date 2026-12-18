@@ -10,7 +10,7 @@ from fastapi.staticfiles import StaticFiles
 from app.config import get_settings
 from app.database.mongodb import mongo_manager
 from app.database.seed import seed_reference_data
-from app.routes import activities, auth, badges, colleges, dashboard, leaderboard, students, submissions
+from app.routes import activities, auth, badges, colleges, dashboard, leaderboard, media, students, submissions
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -39,8 +39,14 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+configured_origins = [
+    origin.strip().rstrip("/")
+    for origin in (settings.FRONTEND_URL or "").split(",")
+    if origin.strip()
+]
+
 allowed_origins = {
-    settings.FRONTEND_URL.rstrip("/"),
+    *configured_origins,
     "http://localhost:5173",
     "http://127.0.0.1:5173",
 }
@@ -63,6 +69,7 @@ app.include_router(submissions.router)
 app.include_router(leaderboard.router)
 app.include_router(badges.router)
 app.include_router(dashboard.router)
+app.include_router(media.router)
 
 
 @app.get("/health", tags=["System"])

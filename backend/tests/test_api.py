@@ -354,6 +354,10 @@ def test_gps_camera_groq_ai_automatic_approval_retry_and_isolation(
     assert sub_body["verification_status"] == "Pending Retry"
     assert sub_body["points_awarded"] == 0
     assert sub_body["can_retry_ai"] is True
+    assert sub_body["before_image_url"].startswith("/api/media/")
+    assert sub_body["after_image_url"].startswith("/api/media/")
+    assert client.get(sub_body["before_image_url"]).status_code == 200
+    assert client.get(sub_body["after_image_url"]).status_code == 200
     sub_id = sub_body["id"]
 
     # Student 2 cannot view or retry Student 1's submission

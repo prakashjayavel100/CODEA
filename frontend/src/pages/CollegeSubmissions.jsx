@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { AlertCircle, BarChart3, ClipboardList, Eye, MapPin, X } from "lucide-react";
 import LoadingSpinner from "../components/common/LoadingSpinner";
 import StatusBadge from "../components/common/StatusBadge";
+import VerificationBreakdown from "../components/common/VerificationBreakdown";
 import CollegeMap from "../components/maps/CollegeMap";
 import { collegeApi, extractErrorMessage, resolveAssetUrl } from "../services/api";
 import { formatCoords } from "../utils/geo";
@@ -269,21 +270,7 @@ export default function CollegeSubmissions({ mode = "activities" }) {
               </div>
             )}
 
-            <div className="rounded-xl bg-sage/40 border border-sage-border p-4 text-sm space-y-1.5">
-              <p className="text-xs font-bold uppercase text-forest">
-                AI Evaluation {selected.ai_model ? `(${selected.ai_model})` : ""}
-              </p>
-              <p className="text-ink">
-                {selected.ai_verification_result?.reason ||
-                  selected.ai_verification_result?.cleaning_summary ||
-                  selected.ai_verification_result?.activity_summary ||
-                  selected.rejection_reason}
-              </p>
-              <p className="text-xs font-bold text-forest">
-                Score: {selected.cleanliness_improvement_score ?? "N/A"} / 100 · Points Awarded: +
-                {selected.points_awarded} pts
-              </p>
-            </div>
+            <VerificationBreakdown submission={selected} />
           </div>
         </div>
       )}

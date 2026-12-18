@@ -1,21 +1,23 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import Any, Optional
 
 from bson import ObjectId
 from fastapi import HTTPException, UploadFile, status
 from pymongo.database import Database
 
-from app.config import get_settings
 from app.schemas.activity import SubmissionResponse
 from app.services.activity_service import get_activity_doc
 from app.services.ai_verification_service import analyze_before_after_images
 from app.services.gps_service import verify_gps_captures
 from app.services.history_service import serialize_submission
 from app.services.points_service import award_points_for_approved_submission
-from app.utils.image_storage import validate_and_save_submission_image
+from app.utils.image_storage import (
+    delete_media_file_from_db,
+    read_image_bytes_from_db_or_disk,
+    validate_and_store_image_in_db,
+)
 from app.utils.security import parse_object_id
 
 
@@ -35,9 +37,9 @@ def _parse_iso_timestamp(raw_ts: str, label: str) -> datetime:
         )
 
 
-def _resolve_upload_path(relative_url: str) -> Path:
-    filename = Path(relative_url).name
-    return get_settings().UPLOAD_DIR / filename
+def _delete_gridfs_files(db: Database, *file_ids: str) -> None:
+    for fid in file_ids:
+        delete_media_file_from_db(db, fid)
 
 
 def create_camera_submission(
@@ -57,7 +59,7 @@ def create_camera_submission(
     after_accuracy: Optional[float],
     after_timestamp: str,
 ) -> SubmissionResponse:
-    """Orchestrate full GPS + Groq Qwen AI + automatic approval & point awarding workflow."""
+    """Orchestrate DB GridFS image storage, GPS geofence check, Qwen AI analysis, and auto-awarding."""
     cleaned_desc = (description or "").strip()
     if len(cleaned_desc) < 5 or len(cleaned_desc) > 500:
         raise HTTPException(
@@ -65,7 +67,6 @@ def create_camera_submission(
             detail="Please enter a short description between 5 and 500 characters.",
         )
 
-    # 1. Resolve student's registered college
     college_oid = student.get("college_id")
     if not isinstance(college_oid, ObjectId):
         raise HTTPException(
@@ -79,28 +80,37 @@ def create_camera_submission(
             detail="Registered college record could not be found.",
         )
 
-    # 2. Validate activity and timestamps
     activity = get_activity_doc(db, activity_id)
     before_dt = _parse_iso_timestamp(before_timestamp, "Before Activity")
     after_dt = _parse_iso_timestamp(after_timestamp, "After Activity")
 
-    # 3. Validate and persist both camera photographs
-    before_url, before_hash, before_path = validate_and_save_submission_image(before_image)
+    # 1. Validate and store BOTH camera photographs directly inside MongoDB Atlas (GridFS)
+    student_id_str = str(student["_id"])
+    before_url, before_file_id, before_hash, before_bytes, before_mime = validate_and_store_image_in_db(
+        db,
+        before_image,
+        student_id=student_id_str,
+        slot="before",
+    )
     try:
-        after_url, after_hash, after_path = validate_and_save_submission_image(after_image)
+        after_url, after_file_id, after_hash, after_bytes, after_mime = validate_and_store_image_in_db(
+            db,
+            after_image,
+            student_id=student_id_str,
+            slot="after",
+        )
     except Exception:
-        Path(before_path).unlink(missing_ok=True)
+        _delete_gridfs_files(db, before_file_id)
         raise
 
     if before_hash == after_hash:
-        Path(before_path).unlink(missing_ok=True)
-        Path(after_path).unlink(missing_ok=True)
+        _delete_gridfs_files(db, before_file_id, after_file_id)
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Before Activity and After Activity photographs must be two distinct captures.",
         )
 
-    # 4. Prevent duplicate submissions reusing previously rewarded/pending photos
+    # 2. Prevent duplicate submissions reusing already-rewarded or pending photos
     duplicate = db.submissions.find_one(
         {
             "student_id": student["_id"],
@@ -109,14 +119,13 @@ def create_camera_submission(
         }
     )
     if duplicate:
-        Path(before_path).unlink(missing_ok=True)
-        Path(after_path).unlink(missing_ok=True)
+        _delete_gridfs_files(db, before_file_id, after_file_id)
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Duplicate submission detected: one of these captured photographs was already submitted.",
         )
 
-    # 5. Perform backend Haversine GPS verification against registered college location
+    # 3. Perform backend Haversine GPS verification against registered college location
     allowed_radius = float(college.get("allowed_radius_meters", 300.0))
     gps_result = verify_gps_captures(
         college_lat=float(college["latitude"]),
@@ -147,6 +156,8 @@ def create_camera_submission(
         "activity_id": activity["_id"],
         "activity_name_snapshot": activity["activity_name"],
         "description": cleaned_desc,
+        "before_file_id": before_file_id,
+        "after_file_id": after_file_id,
         "before_image_url": before_url,
         "after_image_url": after_url,
         "image_hashes": [before_hash, after_hash],
@@ -176,21 +187,23 @@ def create_camera_submission(
         "verified_at": now if gps_result.status == "Failed Verification" else None,
     }
 
-    # 6. If GPS verification failed, save and return immediately without calling AI or awarding points
+    # 4. Stop before AI if GPS verification failed
     if not gps_result.passed:
         res = db.submissions.insert_one(submission_doc)
         created = db.submissions.find_one({"_id": res.inserted_id})
         return serialize_submission(db, created)
 
-    # 7. GPS passed -> invoke Groq Qwen vision analysis
+    # 5. GPS passed -> invoke Groq Qwen vision analysis with in-memory bytes
     gps_summary = (
         f"Before distance from campus: {gps_result.college_distance_before:.1f} m; "
         f"After distance from campus: {gps_result.college_distance_after:.1f} m; "
         f"Distance between captures: {gps_result.distance_between_captures:.1f} m (Allowed radius: {allowed_radius:.0f} m)."
     )
     ai_outcome = analyze_before_after_images(
-        before_image_path=Path(before_path),
-        after_image_path=Path(after_path),
+        before_bytes=before_bytes,
+        after_bytes=after_bytes,
+        before_mime=before_mime,
+        after_mime=after_mime,
         activity=activity,
         description=cleaned_desc,
         college_name=college["college_name"],
@@ -215,7 +228,6 @@ def create_camera_submission(
     res = db.submissions.insert_one(submission_doc)
     submission_oid = res.inserted_id
 
-    # 8. If automatically approved, credit points exactly once via points_service
     if submission_doc["verification_status"] == "Approved":
         award_points_for_approved_submission(
             db,
@@ -234,7 +246,7 @@ def retry_submission_ai_verification(
     student: dict[str, Any],
     submission_id: str,
 ) -> SubmissionResponse:
-    """Safely retry Groq AI verification for a Pending Retry submission without duplicating records."""
+    """Safely retry GPS/AI verification for a Pending Retry submission stored in MongoDB."""
     oid = parse_object_id(submission_id, "submission ID")
     doc = db.submissions.find_one({"_id": oid})
     if not doc:
@@ -243,10 +255,10 @@ def retry_submission_ai_verification(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to retry this submission.")
     if doc.get("points_credited") or doc["verification_status"] == "Approved":
         return serialize_submission(db, doc)
-    if doc["verification_status"] != "Pending Retry" or doc.get("gps_verification_status") != "Passed":
+    if doc["verification_status"] != "Pending Retry":
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Only submissions in 'Pending Retry' with passed GPS verification can be retried.",
+            detail="Only submissions in 'Pending Retry' status can be retried.",
         )
 
     activity = db.activities.find_one({"_id": doc["activity_id"]})
@@ -254,22 +266,57 @@ def retry_submission_ai_verification(
     if not activity or not college:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Activity or college record missing.")
 
-    before_path = _resolve_upload_path(doc["before_image_url"])
-    after_path = _resolve_upload_path(doc["after_image_url"])
-    if not before_path.exists() or not after_path.exists():
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Captured photographs for this submission are no longer available on disk.",
+    # Re-evaluate GPS under current configured accuracy/geofence if GPS was Pending Retry
+    allowed_radius = float(college.get("allowed_radius_meters", 300.0))
+    gps_result = verify_gps_captures(
+        college_lat=float(college["latitude"]),
+        college_lon=float(college["longitude"]),
+        allowed_radius_meters=allowed_radius,
+        before_lat=float(doc["before_latitude"]),
+        before_lon=float(doc["before_longitude"]),
+        before_accuracy=doc.get("before_accuracy"),
+        before_timestamp=doc["before_timestamp"],
+        after_lat=float(doc["after_latitude"]),
+        after_lon=float(doc["after_longitude"]),
+        after_accuracy=doc.get("after_accuracy"),
+        after_timestamp=doc["after_timestamp"],
+    )
+
+    if not gps_result.passed:
+        db.submissions.update_one(
+            {"_id": oid, "points_credited": {"$ne": True}},
+            {
+                "$set": {
+                    "gps_verification_status": gps_result.status,
+                    "gps_verification_reason": gps_result.reason,
+                    "verification_status": gps_result.status,
+                    "rejection_reason": gps_result.reason,
+                }
+            },
         )
+        return serialize_submission(db, db.submissions.find_one({"_id": oid}))
+
+    before_bytes, before_mime = read_image_bytes_from_db_or_disk(
+        db,
+        file_id=doc.get("before_file_id"),
+        image_url=doc["before_image_url"],
+    )
+    after_bytes, after_mime = read_image_bytes_from_db_or_disk(
+        db,
+        file_id=doc.get("after_file_id"),
+        image_url=doc["after_image_url"],
+    )
 
     gps_summary = (
-        f"Before distance from campus: {doc.get('college_distance_before')} m; "
-        f"After distance from campus: {doc.get('college_distance_after')} m; "
-        f"Distance between captures: {doc.get('distance_between_captures')} m."
+        f"Before distance from campus: {gps_result.college_distance_before:.1f} m; "
+        f"After distance from campus: {gps_result.college_distance_after:.1f} m; "
+        f"Distance between captures: {gps_result.distance_between_captures:.1f} m."
     )
     ai_outcome = analyze_before_after_images(
-        before_image_path=before_path,
-        after_image_path=after_path,
+        before_bytes=before_bytes,
+        after_bytes=after_bytes,
+        before_mime=before_mime,
+        after_mime=after_mime,
         activity=activity,
         description=doc["description"],
         college_name=college["college_name"],
@@ -277,6 +324,8 @@ def retry_submission_ai_verification(
     )
 
     updates: dict[str, Any] = {
+        "gps_verification_status": "Passed",
+        "gps_verification_reason": None,
         "ai_model": ai_outcome.model,
         "ai_verification_result": ai_outcome.evaluation,
         "cleanliness_improvement_score": ai_outcome.score,

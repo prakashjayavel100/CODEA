@@ -1,7 +1,15 @@
 import axios from "axios";
 
+const configuredBase = import.meta.env.VITE_API_BASE_URL?.replace(/\/$/, "") || "";
+
+// Use same-origin Vite proxy automatically when running on localhost/LAN/tunnel dev server,
+// so mobile devices never fail trying to reach "localhost:8000" on the phone itself.
 export const API_BASE_URL =
-  import.meta.env.VITE_API_BASE_URL?.replace(/\/$/, "") || "http://localhost:8000";
+  typeof window !== "undefined" &&
+  configuredBase.includes("localhost:8000") &&
+  (window.location.port === "5173" || window.location.port === "5174" || window.location.hostname !== "localhost")
+    ? ""
+    : configuredBase || "";
 
 export const TOKEN_STORAGE_KEY = "green_edu_token";
 export const ROLE_STORAGE_KEY = "green_edu_role";
@@ -24,7 +32,7 @@ export function resolveAssetUrl(url) {
   if (url.startsWith("http://") || url.startsWith("https://") || url.startsWith("data:")) {
     return url;
   }
-  if (url.startsWith("/uploads/")) {
+  if (url.startsWith("/api/media/") || url.startsWith("/uploads/")) {
     return `${API_BASE_URL}${url}`;
   }
   return url;

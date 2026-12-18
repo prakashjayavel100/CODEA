@@ -9,7 +9,7 @@ DEFAULT_ACTIVITIES = [
         "activity_name": "Campus Cleanliness",
         "activity_type": "cleaning",
         "category": "cleanliness",
-        "description": "Clean litter, dry waste, or cluttered areas across your campus grounds and capture before-and-after GPS photos.",
+        "description": "Clean litter, dry waste, or cluttered areas across your campus grounds or shared indoor campus spaces and capture before-and-after GPS photos.",
         "instructions": [
             "Open the in-app GPS camera and capture a Before Activity photo of the littered or messy campus area.",
             "Wear gloves and collect all scattered litter, bottles, and wrappers into proper waste bags.",

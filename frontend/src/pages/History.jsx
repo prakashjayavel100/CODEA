@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { AlertCircle, Calendar, History as HistoryIcon, MapPin, RefreshCw, X } from "lucide-react";
 import LoadingSpinner from "../components/common/LoadingSpinner";
 import StatusBadge from "../components/common/StatusBadge";
+import VerificationBreakdown from "../components/common/VerificationBreakdown";
 import CollegeMap from "../components/maps/CollegeMap";
 import { useAuth } from "../context/AuthContext";
 import { extractErrorMessage, resolveAssetUrl, studentApi } from "../services/api";
@@ -15,6 +16,34 @@ const FILTERS = [
   { label: "Failed Verification", value: "Failed Verification" },
   { label: "Pending Retry", value: "Pending Retry" },
 ];
+
+function SubmissionPhoto({ src, alt, className }) {
+  const [failed, setFailed] = useState(false);
+  const resolved = resolveAssetUrl(src);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
+
+  if (!resolved || failed) {
+    return (
+      <div
+        className={`${className} flex items-center justify-center bg-cream text-[11px] font-medium text-sage-muted text-center p-2`}
+      >
+        Original photo unavailable
+      </div>
+    );
+  }
+
+  return (
+    <img
+      src={resolved}
+      alt={alt}
+      onError={() => setFailed(true)}
+      className={className}
+    />
+  );
+}
 
 export default function History() {
   const { refreshProfile } = useAuth();
@@ -71,7 +100,7 @@ export default function History() {
             My Activity History
           </h1>
           <p className="text-sm text-sage-muted mt-1">
-            Inspect your Before &amp; After GPS photographs, campus distance checks, AI scores, and points awarded.
+            Inspect your Before &amp; After GPS photographs, campus distance checks, AI score breakdown, and exact pass/fail reasons.
           </p>
         </div>
 
@@ -121,83 +150,108 @@ export default function History() {
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-          {items.map((item) => (
-            <div key={item.id} className="eco-card p-4 space-y-3">
-              <div className="flex items-start justify-between gap-2">
-                <div>
-                  <h3 className="font-display font-bold text-ink">{item.activity_name}</h3>
-                  <p className="inline-flex items-center gap-1 text-[11px] text-sage-muted mt-0.5">
-                    <Calendar className="h-3 w-3" />
-                    {new Date(item.created_at).toLocaleString()}
-                  </p>
+          {items.map((item) => {
+            const summaryReason =
+              item.ai_verification_result?.reason ||
+              item.rejection_reason ||
+              item.gps_verification_reason;
+            return (
+              <div key={item.id} className="eco-card p-4 space-y-3 flex flex-col justify-between">
+                <div className="space-y-3">
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <h3 className="font-display font-bold text-ink">{item.activity_name}</h3>
+                      <p className="inline-flex items-center gap-1 text-[11px] text-sage-muted mt-0.5">
+                        <Calendar className="h-3 w-3" />
+                        {new Date(item.created_at).toLocaleString()}
+                      </p>
+                    </div>
+                    <StatusBadge status={item.verification_status} />
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div>
+                      <p className="text-[10px] font-bold uppercase text-sage-muted mb-1">Before</p>
+                      <SubmissionPhoto
+                        src={item.before_image_url}
+                        alt="Before activity"
+                        className="h-28 w-full rounded-xl object-cover border border-sage-border bg-sage"
+                      />
+                    </div>
+                    <div>
+                      <p className="text-[10px] font-bold uppercase text-sage-muted mb-1">After</p>
+                      <SubmissionPhoto
+                        src={item.after_image_url}
+                        alt="After activity"
+                        className="h-28 w-full rounded-xl object-cover border border-sage-border bg-sage"
+                      />
+                    </div>
+                  </div>
+
+                  <p className="text-xs text-ink font-medium">{item.description}</p>
+
+                  {summaryReason && (
+                    <div
+                      className={`rounded-lg p-2.5 border text-xs leading-relaxed ${
+                        item.verification_status === "Approved"
+                          ? "bg-emerald-50/70 border-emerald-200 text-ink"
+                          : item.verification_status === "Pending Retry"
+                          ? "bg-amber-50/70 border-amber-200 text-amber-900"
+                          : "bg-red-50/70 border-red-200 text-red-900"
+                      }`}
+                    >
+                      <span className="font-semibold">
+                        {item.verification_status === "Approved" ? "Reason: " : "Failure / Retry Reason: "}
+                      </span>
+                      {summaryReason}
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-2 gap-2 rounded-lg bg-cream p-2.5 border border-sage-border text-[11px] text-sage-muted">
+                    <span>
+                      Campus Dist: <strong className="text-ink">{item.college_distance_after ?? "-"} m</strong>
+                    </span>
+                    <span>
+                      AI Score:{" "}
+                      <strong className="text-ink">
+                        {item.cleanliness_improvement_score != null
+                          ? `${item.cleanliness_improvement_score}/100`
+                          : "N/A"}
+                      </strong>
+                    </span>
+                  </div>
                 </div>
-                <StatusBadge status={item.verification_status} />
-              </div>
 
-              <div className="grid grid-cols-2 gap-2.5">
-                <div>
-                  <p className="text-[10px] font-bold uppercase text-sage-muted mb-1">Before</p>
-                  <img
-                    src={resolveAssetUrl(item.before_image_url)}
-                    alt="Before activity"
-                    className="h-28 w-full rounded-xl object-cover border border-sage-border bg-sage"
-                  />
-                </div>
-                <div>
-                  <p className="text-[10px] font-bold uppercase text-sage-muted mb-1">After</p>
-                  <img
-                    src={resolveAssetUrl(item.after_image_url)}
-                    alt="After activity"
-                    className="h-28 w-full rounded-xl object-cover border border-sage-border bg-sage"
-                  />
-                </div>
-              </div>
-
-              <p className="text-xs text-ink line-clamp-2">{item.description}</p>
-
-              <div className="grid grid-cols-2 gap-2 rounded-lg bg-cream p-2.5 border border-sage-border text-[11px] text-sage-muted">
-                <span>
-                  Campus Dist: <strong className="text-ink">{item.college_distance_after ?? "-"} m</strong>
-                </span>
-                <span>
-                  AI Score:{" "}
-                  <strong className="text-ink">
-                    {item.cleanliness_improvement_score != null
-                      ? `${item.cleanliness_improvement_score}/100`
-                      : "N/A"}
-                  </strong>
-                </span>
-              </div>
-
-              <div className="flex items-center justify-between gap-2 pt-1">
-                <span className="text-xs font-bold text-forest">
-                  +{item.points_awarded} pts earned
-                </span>
-                <div className="flex items-center gap-2">
-                  {item.can_retry_ai && (
+                <div className="flex items-center justify-between gap-2 pt-1">
+                  <span className="text-xs font-bold text-forest">
+                    +{item.points_awarded} pts earned
+                  </span>
+                  <div className="flex items-center gap-2">
+                    {item.can_retry_ai && (
+                      <button
+                        type="button"
+                        disabled={retryingId === item.id}
+                        onClick={() => handleRetry(item.id)}
+                        className="eco-btn-secondary text-xs py-1.5 px-3"
+                      >
+                        <RefreshCw
+                          className={`h-3.5 w-3.5 ${retryingId === item.id ? "animate-spin" : ""}`}
+                        />
+                        Retry Verification
+                      </button>
+                    )}
                     <button
                       type="button"
-                      disabled={retryingId === item.id}
-                      onClick={() => handleRetry(item.id)}
-                      className="eco-btn-secondary text-xs py-1.5 px-3"
+                      onClick={() => setSelected(item)}
+                      className="eco-btn-primary text-xs py-1.5 px-3"
                     >
-                      <RefreshCw
-                        className={`h-3.5 w-3.5 ${retryingId === item.id ? "animate-spin" : ""}`}
-                      />
-                      Retry AI
+                      Full Details
                     </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => setSelected(item)}
-                    className="eco-btn-primary text-xs py-1.5 px-3"
-                  >
-                    Full Details
-                  </button>
+                  </div>
                 </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
 
@@ -213,7 +267,7 @@ export default function History() {
             <div className="flex items-start justify-between gap-3">
               <div>
                 <h2 className="font-display text-xl font-bold text-ink">
-                  {selected.activity_name} — Verification Record
+                  {selected.activity_name} — Verification Breakdown
                 </h2>
                 <p className="text-xs text-sage-muted mt-0.5">
                   Submitted {new Date(selected.created_at).toLocaleString()}
@@ -235,26 +289,26 @@ export default function History() {
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div className="space-y-1.5">
                 <p className="text-xs font-bold uppercase text-forest">Before Activity</p>
-                <img
-                  src={resolveAssetUrl(selected.before_image_url)}
+                <SubmissionPhoto
+                  src={selected.before_image_url}
                   alt="Before capture"
                   className="h-52 w-full rounded-xl object-cover border border-sage-border"
                 />
                 <p className="text-[11px] font-mono text-sage-muted">
                   GPS: {formatCoords(selected.before_latitude, selected.before_longitude)} · Campus Dist:{" "}
-                  {selected.college_distance_before} m
+                  {selected.college_distance_before ?? "-"} m
                 </p>
               </div>
               <div className="space-y-1.5">
                 <p className="text-xs font-bold uppercase text-forest">After Activity</p>
-                <img
-                  src={resolveAssetUrl(selected.after_image_url)}
+                <SubmissionPhoto
+                  src={selected.after_image_url}
                   alt="After capture"
                   className="h-52 w-full rounded-xl object-cover border border-sage-border"
                 />
                 <p className="text-[11px] font-mono text-sage-muted">
                   GPS: {formatCoords(selected.after_latitude, selected.after_longitude)} · Campus Dist:{" "}
-                  {selected.college_distance_after} m
+                  {selected.college_distance_after ?? "-"} m
                 </p>
               </div>
             </div>
@@ -285,32 +339,7 @@ export default function History() {
               </div>
             )}
 
-            <div className="rounded-xl bg-sage/40 border border-sage-border p-4 text-sm space-y-1.5">
-              <p className="text-xs font-bold uppercase text-forest">
-                AI Evaluation &amp; Verdict {selected.ai_model ? `(${selected.ai_model})` : ""}
-              </p>
-              {selected.cleanliness_improvement_score != null && (
-                <p className="font-semibold text-ink">
-                  Evaluation Score: {selected.cleanliness_improvement_score} / 100
-                </p>
-              )}
-              <p className="text-ink">
-                {selected.ai_verification_result?.reason ||
-                  selected.ai_verification_result?.cleaning_summary ||
-                  selected.ai_verification_result?.activity_summary ||
-                  selected.rejection_reason ||
-                  "Evaluation recorded."}
-              </p>
-              {selected.ai_verification_result?.before_condition && (
-                <p className="text-xs text-sage-muted">
-                  <strong>Before:</strong> {selected.ai_verification_result.before_condition} ·{" "}
-                  <strong>After:</strong> {selected.ai_verification_result.after_condition}
-                </p>
-              )}
-              <p className="text-xs font-bold text-forest pt-1">
-                Points Earned: +{selected.points_awarded} pts
-              </p>
-            </div>
+            <VerificationBreakdown submission={selected} />
           </div>
         </div>
       )}

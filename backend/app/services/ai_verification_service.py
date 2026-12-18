@@ -4,10 +4,12 @@ import base64
 import json
 import logging
 from dataclasses import dataclass
+from io import BytesIO
 from pathlib import Path
 from typing import Any, Optional
 
 import httpx
+from PIL import Image, ImageOps
 from pydantic import ValidationError
 
 from app.config import get_settings
@@ -16,6 +18,61 @@ from app.schemas.activity import CleaningAiEvaluation, GeneralActivityAiEvaluati
 logger = logging.getLogger(__name__)
 
 GROQ_CHAT_COMPLETIONS_URL = "https://api.groq.com/openai/v1/chat/completions"
+
+SYSTEM_PROMPT = (
+    "You are a senior Environmental Sustainability Auditor for a school and college verification platform.\n"
+    "Your job is to inspect TWO real-world photographs (Image 1 = BEFORE, Image 2 = AFTER) objectively, "
+    "assign a transparent 0-100 score using the 4-part rubric below, and produce clear, constructive feedback.\n\n"
+    "CORE CALIBRATION RULES:\n"
+    "1. Visual Honesty: Judge strictly by what is visible in the photos. Ignore exaggerated text claims.\n"
+    "2. Location Consistency: Look for shared physical anchors (floor tiles, wall color, furniture edges, tree bark, "
+    "curbs, railings, window frames, soil texture, bins). Slight camera angle shifts are normal for handheld mobile photos.\n"
+    "3. Same-Photo / No-Change Detection: If Image 1 and Image 2 show zero meaningful difference, assign measurable_impact <= 5 and reject.\n"
+    "4. Unrelated Selfies / Portraits: If images only show faces/people without visible environmental action or before/after change, set activity_match=false and reject.\n"
+    "5. Detailed Feedback: Always explain specifically what changed (or failed to match) so the student understands the exact verdict.\n\n"
+    "SCORING RUBRIC (Total = 0 to 100):\n"
+    "- activity_relevance (0-25): Does the pair depict the exact selected eco-activity?\n"
+    "- location_consistency (0-25): Do background landmarks confirm both photos were taken at the same spot?\n"
+    "- measurable_impact (0-35): How clear is the real before-to-after environmental improvement or completion?\n"
+    "- photo_clarity (0-15): Are both photos well-lit, focused, and clearly framing the subject?\n"
+)
+
+ACTIVITY_RUBRICS = {
+    "campus-cleanliness": (
+        "Valid Campus Cleanliness evidence includes clearing litter, wrappers, plastic bottles, dry leaves, "
+        "overflowing trash, or cluttered waste from outdoor campus grounds OR shared indoor campus areas "
+        "(classrooms, corridors, labs, benches, common rooms). "
+        "Invalid: merely moving personal belongings (such as earbuds, phone, or books) without actual waste/litter cleanup or room tidying."
+    ),
+    "waste-segregation": (
+        "Valid Waste Segregation evidence shows mixed/unsorted waste in BEFORE and separated biodegradable (wet/organic) "
+        "vs recyclable (dry/plastic/paper) bins or piles in AFTER."
+    ),
+    "plastic-collection": (
+        "Valid Plastic Collection evidence shows scattered plastic bottles/wrappers in BEFORE and gathered plastic waste "
+        "placed in collection bags/crates or recycling drop-off in AFTER, with the area visibly clearer."
+    ),
+    "tree-plantation": (
+        "Valid Tree Plantation evidence shows a planting pit or bare soil spot in BEFORE and a newly planted native sapling "
+        "securely set in soil (ideally watered/mulched) at the same spot in AFTER."
+    ),
+    "water-conservation": (
+        "Valid Water Conservation evidence shows a leaking tap, dry garden bed, or unequipped downspout in BEFORE and a repaired "
+        "tap, drip-watering setup, or active rainwater harvesting container in AFTER."
+    ),
+    "composting": (
+        "Valid Composting evidence shows raw organic scraps/dry leaves or an empty bin in BEFORE and a properly layered/aerated "
+        "compost pile or bin in AFTER."
+    ),
+    "plant-care": (
+        "Valid Plant Care evidence shows dry/weedy/untended plants or saplings in BEFORE and weeded, watered, mulched, or "
+        "supported plants at the same spot in AFTER."
+    ),
+    "environmental-awareness": (
+        "Valid Environmental Awareness evidence shows setup/materials in BEFORE and an active poster board, eco-club display, "
+        "or student sustainability awareness session in AFTER."
+    ),
+}
 
 
 @dataclass
@@ -29,104 +86,82 @@ class AiAnalysisOutcome:
     error_message: Optional[str]
 
 
-def _encode_image_data_url(image_path: Path) -> str:
-    ext = image_path.suffix.lower()
-    mime = "image/png" if ext == ".png" else "image/webp" if ext == ".webp" else "image/jpeg"
-    b64 = base64.b64encode(image_path.read_bytes()).decode("ascii")
-    return f"data:{mime};base64,{b64}"
+def _prepare_ai_data_url(raw_bytes: bytes, mime_type: str) -> str:
+    """Fix EXIF orientation and resize large originals to <= 1280px JPEG in memory for Groq Vision."""
+    try:
+        with Image.open(BytesIO(raw_bytes)) as img:
+            oriented = ImageOps.exif_transpose(img).convert("RGB")
+            if max(oriented.size) > 1280:
+                oriented.thumbnail((1280, 1280), Image.Resampling.LANCZOS)
+            buf = BytesIO()
+            oriented.save(buf, format="JPEG", quality=85, optimize=True)
+            encoded = base64.b64encode(buf.getvalue()).decode("ascii")
+            return f"data:image/jpeg;base64,{encoded}"
+    except Exception:
+        encoded = base64.b64encode(raw_bytes).decode("ascii")
+        return f"data:{mime_type};base64,{encoded}"
 
 
-def _build_cleaning_prompt(
+def _build_user_prompt(
     *,
     activity: dict[str, Any],
     description: str,
     college_name: str,
     gps_summary: str,
+    is_cleaning: bool,
 ) -> str:
+    slug = activity.get("slug", "")
+    rubric_note = ACTIVITY_RUBRICS.get(slug, activity.get("required_proof", activity["description"]))
+    score_key = "cleanliness_improvement_score" if is_cleaning else "activity_score"
+    summary_key = "cleaning_summary" if is_cleaning else "activity_summary"
+
     return (
-        "You are an objective environmental sustainability verification evaluator for a university eco-platform.\n"
         f"College Context: {college_name}\n"
-        f"Selected Activity: {activity['activity_name']}\n"
-        f"Activity Description: {activity['description']}\n"
+        f"Selected Activity: {activity['activity_name']} (slug: {slug})\n"
+        f"Activity Rubric: {rubric_note}\n"
         f"Student Note: {description}\n"
         f"GPS Verification Context: {gps_summary}\n\n"
-        "You are given TWO photographs in order:\n"
-        "- Image 1: BEFORE Activity\n"
-        "- Image 2: AFTER Activity\n\n"
-        "Evaluate objectively:\n"
-        "1. What is visible in the BEFORE photograph (is waste, litter, or unsorted material visible)?\n"
-        "2. What is visible in the AFTER photograph?\n"
-        "3. Does it visually appear to be the same general location?\n"
-        "4. Is there real, visible cleaning or waste-handling improvement between Image 1 and Image 2?\n"
-        "5. Is the claimed activity consistent with both images?\n\n"
-        "Score scale for cleanliness_improvement_score (0-100):\n"
-        "- 0-20: No meaningful visible improvement or unrelated images.\n"
-        "- 21-40: Small improvement.\n"
-        "- 41-60: Moderate improvement.\n"
-        "- 61-80: Good improvement.\n"
-        "- 81-100: Strong visible improvement.\n\n"
-        "Do NOT inflate scores because the student wrote a persuasive note. Base the score strictly on visual evidence.\n"
+        "Compare Image 1 (BEFORE) and Image 2 (AFTER) carefully.\n"
+        "Keep recommendation='approve' ONLY if activity_match=true, same_location_visual_match=true, and total score >= 60.\n"
+        "Use recommendation='retry' ONLY when the photos are too blurry/dark to judge.\n"
+        "Use recommendation='reject' when the images do not show valid evidence, show different locations, show no real change, or depict unrelated scenes.\n\n"
         "Return ONLY valid JSON matching this exact schema:\n"
         "{\n"
         '  "activity_match": boolean,\n'
         '  "same_location_visual_match": boolean,\n'
-        '  "before_condition": string,\n'
-        '  "after_condition": string,\n'
-        '  "cleanliness_improvement_score": integer (0 to 100),\n'
-        '  "cleaning_summary": string,\n'
+        '  "before_condition": "Detailed 1-2 sentence description of Image 1",\n'
+        '  "after_condition": "Detailed 1-2 sentence description of Image 2",\n'
+        f'  "{score_key}": integer (0 to 100, equal to sum of score_breakdown),\n'
+        '  "score_breakdown": {\n'
+        '    "activity_relevance": integer (0 to 25),\n'
+        '    "location_consistency": integer (0 to 25),\n'
+        '    "measurable_impact": integer (0 to 35),\n'
+        '    "photo_clarity": integer (0 to 15)\n'
+        "  },\n"
+        f'  "{summary_key}": "Clear comparison of before vs after evidence",\n'
+        '  "visual_evidence_details": ["Specific observation 1", "Specific observation 2", "Specific observation 3"],\n'
+        '  "improvement_tips": ["Actionable tip or highlight 1", "Actionable tip 2"],\n'
         '  "evidence_quality": "poor" | "fair" | "good" | "excellent",\n'
         '  "recommendation": "approve" | "reject" | "retry",\n'
-        '  "reason": string\n'
-        "}"
-    )
-
-
-def _build_general_activity_prompt(
-    *,
-    activity: dict[str, Any],
-    description: str,
-    college_name: str,
-    gps_summary: str,
-) -> str:
-    return (
-        "You are an objective environmental sustainability verification evaluator for a university eco-platform.\n"
-        f"College Context: {college_name}\n"
-        f"Selected Activity: {activity['activity_name']}\n"
-        f"Expected Evidence: {activity.get('required_proof', activity['description'])}\n"
-        f"Student Note: {description}\n"
-        f"GPS Verification Context: {gps_summary}\n\n"
-        "You are given TWO photographs in order:\n"
-        "- Image 1: BEFORE Activity\n"
-        "- Image 2: AFTER Activity\n\n"
-        "Evaluate objectively whether Image 1 and Image 2 genuinely show the student performing "
-        f"{activity['activity_name']} at the same location (for example, planting a sapling in soil, watering plants, "
-        "setting up rainwater harvesting, composting organic scraps, or hosting an awareness session).\n"
-        "Do NOT treat this as a trash-cleaning task; evaluate activity-specific visual evidence.\n\n"
-        "Return ONLY valid JSON matching this exact schema:\n"
-        "{\n"
-        '  "activity_match": boolean,\n'
-        '  "same_location_visual_match": boolean,\n'
-        '  "before_condition": string,\n'
-        '  "after_condition": string,\n'
-        '  "activity_score": integer (0 to 100),\n'
-        '  "activity_summary": string,\n'
-        '  "evidence_quality": "poor" | "fair" | "good" | "excellent",\n'
-        '  "recommendation": "approve" | "reject" | "retry",\n'
-        '  "reason": string\n'
+        '  "reason": "Thorough 2-3 sentence explanation of why this submission passed or failed"\n'
         "}"
     )
 
 
 def analyze_before_after_images(
     *,
-    before_image_path: Path,
-    after_image_path: Path,
+    before_bytes: Optional[bytes] = None,
+    after_bytes: Optional[bytes] = None,
+    before_mime: str = "image/jpeg",
+    after_mime: str = "image/jpeg",
+    before_image_path: Optional[Path] = None,
+    after_image_path: Optional[Path] = None,
     activity: dict[str, Any],
     description: str,
     college_name: str,
     gps_summary: str,
 ) -> AiAnalysisOutcome:
-    """Send before/after photos to Groq Qwen vision model and validate JSON via Pydantic."""
+    """Send before/after photos to Groq Qwen vision model and validate structured JSON via Pydantic."""
     settings = get_settings()
     api_key = (settings.GROQ_API_KEY or "").strip()
     model_name = (settings.GROQ_MODEL or "qwen/qwen3.8-27b").strip()
@@ -144,32 +179,41 @@ def analyze_before_after_images(
             error_message="Groq API key is not configured on the server. Saved as Pending Retry.",
         )
 
-    prompt = (
-        _build_cleaning_prompt(
-            activity=activity,
-            description=description,
-            college_name=college_name,
-            gps_summary=gps_summary,
+    if before_bytes is None and before_image_path is not None:
+        before_bytes = before_image_path.read_bytes()
+    if after_bytes is None and after_image_path is not None:
+        after_bytes = after_image_path.read_bytes()
+
+    if not before_bytes or not after_bytes:
+        return AiAnalysisOutcome(
+            success=False,
+            retryable=True,
+            model=model_name,
+            evaluation=None,
+            score=None,
+            passed_rules=False,
+            error_message="Before or After image bytes could not be loaded for AI analysis.",
         )
-        if is_cleaning
-        else _build_general_activity_prompt(
-            activity=activity,
-            description=description,
-            college_name=college_name,
-            gps_summary=gps_summary,
-        )
+
+    prompt = _build_user_prompt(
+        activity=activity,
+        description=description,
+        college_name=college_name,
+        gps_summary=gps_summary,
+        is_cleaning=is_cleaning,
     )
 
     try:
-        before_data_url = _encode_image_data_url(before_image_path)
-        after_data_url = _encode_image_data_url(after_image_path)
+        before_data_url = _prepare_ai_data_url(before_bytes, before_mime)
+        after_data_url = _prepare_ai_data_url(after_bytes, after_mime)
 
         payload = {
             "model": model_name,
             "temperature": 0.1,
-            "max_tokens": 900,
+            "max_tokens": 1100,
             "response_format": {"type": "json_object"},
             "messages": [
+                {"role": "system", "content": SYSTEM_PROMPT},
                 {
                     "role": "user",
                     "content": [
@@ -177,11 +221,11 @@ def analyze_before_after_images(
                         {"type": "image_url", "image_url": {"url": before_data_url}},
                         {"type": "image_url", "image_url": {"url": after_data_url}},
                     ],
-                }
+                },
             ],
         }
 
-        with httpx.Client(timeout=45.0) as client:
+        with httpx.Client(timeout=50.0) as client:
             response = client.post(
                 GROQ_CHAT_COMPLETIONS_URL,
                 headers={
@@ -234,6 +278,15 @@ def analyze_before_after_images(
             and score >= min_score
         )
 
+        fail_reason = None
+        if not passed_rules:
+            if score < min_score and validated.recommendation == "approve":
+                fail_reason = (
+                    f"AI score {score}/100 is below the required threshold of {min_score}/100. {validated.reason}"
+                )
+            else:
+                fail_reason = validated.reason
+
         return AiAnalysisOutcome(
             success=True,
             retryable=False,
@@ -241,7 +294,7 @@ def analyze_before_after_images(
             evaluation=eval_dict,
             score=score,
             passed_rules=passed_rules,
-            error_message=None if passed_rules else validated.reason,
+            error_message=fail_reason,
         )
 
     except httpx.TimeoutException:

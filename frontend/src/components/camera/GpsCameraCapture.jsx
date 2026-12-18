@@ -246,9 +246,9 @@ export default function GpsCameraCapture({
             });
             const previewUrl = URL.createObjectURL(blob);
 
-            if (accuracy != null && accuracy > 50) {
+            if (accuracy != null && accuracy > 200) {
               setAccuracyWarning(
-                `GPS accuracy reported as ±${Math.round(accuracy)} m (recommended <= 50 m). Move outdoors for stronger signal if verification fails.`
+                `GPS accuracy reported as ±${Math.round(accuracy)} m (recommended <= 200 m). Move outdoors for stronger signal if verification fails.`
               );
             }
 

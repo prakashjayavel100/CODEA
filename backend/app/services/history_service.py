@@ -26,7 +26,7 @@ def serialize_submission(db: Database, doc: dict[str, Any]) -> SubmissionRespons
     )
     can_retry_ai = (
         v_status == "Pending Retry"
-        and gps_status == "Passed"
+        and gps_status in {"Passed", "Pending Retry"}
         and not doc.get("points_credited", False)
     )
 

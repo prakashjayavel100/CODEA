@@ -23,18 +23,28 @@ class ActivityResponse(BaseModel):
     is_active: bool = True
 
 
+class ScoreBreakdown(BaseModel):
+    activity_relevance: int = Field(default=0, ge=0, le=25)
+    location_consistency: int = Field(default=0, ge=0, le=25)
+    measurable_impact: int = Field(default=0, ge=0, le=35)
+    photo_clarity: int = Field(default=0, ge=0, le=15)
+
+
 class CleaningAiEvaluation(BaseModel):
     """Strict Pydantic validation schema for Groq Qwen cleaning-activity analysis."""
 
     activity_match: bool
     same_location_visual_match: bool
-    before_condition: str = Field(..., min_length=3, max_length=400)
-    after_condition: str = Field(..., min_length=3, max_length=400)
+    before_condition: str = Field(..., min_length=3, max_length=500)
+    after_condition: str = Field(..., min_length=3, max_length=500)
     cleanliness_improvement_score: int = Field(..., ge=0, le=100)
-    cleaning_summary: str = Field(..., min_length=3, max_length=500)
+    cleaning_summary: str = Field(..., min_length=3, max_length=600)
     evidence_quality: Literal["poor", "fair", "good", "excellent"]
     recommendation: Literal["approve", "reject", "retry"]
-    reason: str = Field(..., min_length=3, max_length=500)
+    reason: str = Field(..., min_length=3, max_length=700)
+    score_breakdown: Optional[ScoreBreakdown] = None
+    visual_evidence_details: List[str] = Field(default_factory=list)
+    improvement_tips: List[str] = Field(default_factory=list)
 
 
 class GeneralActivityAiEvaluation(BaseModel):
@@ -42,13 +52,16 @@ class GeneralActivityAiEvaluation(BaseModel):
 
     activity_match: bool
     same_location_visual_match: bool
-    before_condition: str = Field(..., min_length=3, max_length=400)
-    after_condition: str = Field(..., min_length=3, max_length=400)
+    before_condition: str = Field(..., min_length=3, max_length=500)
+    after_condition: str = Field(..., min_length=3, max_length=500)
     activity_score: int = Field(..., ge=0, le=100)
-    activity_summary: str = Field(..., min_length=3, max_length=500)
+    activity_summary: str = Field(..., min_length=3, max_length=600)
     evidence_quality: Literal["poor", "fair", "good", "excellent"]
     recommendation: Literal["approve", "reject", "retry"]
-    reason: str = Field(..., min_length=3, max_length=500)
+    reason: str = Field(..., min_length=3, max_length=700)
+    score_breakdown: Optional[ScoreBreakdown] = None
+    visual_evidence_details: List[str] = Field(default_factory=list)
+    improvement_tips: List[str] = Field(default_factory=list)
 
 
 class GpsCaptureMetadata(BaseModel):

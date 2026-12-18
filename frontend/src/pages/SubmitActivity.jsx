@@ -12,6 +12,7 @@ import {
 import GpsCameraCapture from "../components/camera/GpsCameraCapture";
 import LoadingSpinner from "../components/common/LoadingSpinner";
 import StatusBadge from "../components/common/StatusBadge";
+import VerificationBreakdown from "../components/common/VerificationBreakdown";
 import CollegeMap from "../components/maps/CollegeMap";
 import { useAuth } from "../context/AuthContext";
 import { extractErrorMessage, studentApi } from "../services/api";
@@ -187,39 +188,7 @@ export default function SubmitActivity() {
             <StatusBadge status={result.verification_status} />
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
-            <div className="rounded-xl bg-white border border-sage-border p-4 space-y-1.5">
-              <p className="font-bold uppercase tracking-wide text-forest">GPS Geofence Check</p>
-              <p>Status: <strong>{result.gps_verification_status}</strong></p>
-              <p>Before Distance from Campus: <strong>{result.college_distance_before} m</strong></p>
-              <p>After Distance from Campus: <strong>{result.college_distance_after} m</strong></p>
-              <p>Distance Between Captures: <strong>{result.distance_between_captures} m</strong></p>
-              {result.gps_verification_reason && (
-                <p className="text-red-700 pt-1">{result.gps_verification_reason}</p>
-              )}
-            </div>
-
-            <div className="rounded-xl bg-white border border-sage-border p-4 space-y-1.5">
-              <p className="font-bold uppercase tracking-wide text-forest">
-                Groq Qwen AI Evaluation {result.ai_model ? `(${result.ai_model})` : ""}
-              </p>
-              {result.cleanliness_improvement_score != null && (
-                <p>
-                  Score: <strong className="text-forest text-sm">{result.cleanliness_improvement_score} / 100</strong>
-                </p>
-              )}
-              <p className="text-ink">
-                {result.ai_verification_result?.reason ||
-                  result.ai_verification_result?.cleaning_summary ||
-                  result.ai_verification_result?.activity_summary ||
-                  result.rejection_reason ||
-                  "Evaluation recorded."}
-              </p>
-              <p className="font-bold text-forest pt-1">
-                Points Awarded: +{result.points_awarded} pts
-              </p>
-            </div>
-          </div>
+          <VerificationBreakdown submission={result} />
 
           <div className="flex flex-wrap gap-3">
             {result.can_retry_ai && (
