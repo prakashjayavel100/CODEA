@@ -2,12 +2,19 @@ import axios from "axios";
 
 const configuredBase = import.meta.env.VITE_API_BASE_URL?.replace(/\/$/, "") || "";
 
-// Use same-origin Vite proxy automatically when running on localhost/LAN/tunnel dev server,
-// so mobile devices never fail trying to reach "localhost:8000" on the phone itself.
-export const API_BASE_URL =
+const isLocalhostHost =
   typeof window !== "undefined" &&
-  configuredBase.includes("localhost:8000") &&
-  (window.location.port === "5173" || window.location.port === "5174" || window.location.hostname !== "localhost")
+  (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1");
+
+const isLocalhostConfigured =
+  configuredBase.includes("localhost:") || configuredBase.includes("127.0.0.1:");
+
+// On desktop localhost, talk directly to the configured backend (e.g. http://localhost:8000).
+// On mobile LAN / HTTPS tunnel when VITE_API_BASE_URL points to localhost, use relative "/api"
+// so Vite proxies both uploads and centralized GridFS /api/media/* reads to FastAPI.
+// On production (Vercel + Render), VITE_API_BASE_URL points directly to Render on all devices.
+export const API_BASE_URL =
+  typeof window !== "undefined" && !isLocalhostHost && isLocalhostConfigured
     ? ""
     : configuredBase || "";
 
@@ -16,7 +23,7 @@ export const ROLE_STORAGE_KEY = "green_edu_role";
 
 const api = axios.create({
   baseURL: API_BASE_URL,
-  timeout: 45000,
+  timeout: 90000,
 });
 
 api.interceptors.request.use((config) => {
@@ -33,7 +40,8 @@ export function resolveAssetUrl(url) {
     return url;
   }
   if (url.startsWith("/api/media/") || url.startsWith("/uploads/")) {
-    return `${API_BASE_URL}${url}`;
+    const backendOrigin = API_BASE_URL || (isLocalhostHost ? configuredBase : "");
+    return `${backendOrigin}${url}`;
   }
   return url;
 }

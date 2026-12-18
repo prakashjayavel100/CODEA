@@ -16,8 +16,9 @@ import {
 import Avatar from "../components/common/Avatar";
 import LoadingSpinner from "../components/common/LoadingSpinner";
 import ProgressBar from "../components/common/ProgressBar";
+import SubmissionPhoto from "../components/common/SubmissionPhoto";
 import { useAuth } from "../context/AuthContext";
-import { extractErrorMessage, resolveAssetUrl, studentApi } from "../services/api";
+import { extractErrorMessage, studentApi } from "../services/api";
 
 export default function StudentDashboard() {
   const { setStudent } = useAuth();
@@ -267,13 +268,13 @@ export default function StudentDashboard() {
                 >
                   <div className="flex items-center gap-3 min-w-0">
                     <div className="flex -space-x-2 shrink-0">
-                      <img
-                        src={resolveAssetUrl(item.before_image_url)}
+                      <SubmissionPhoto
+                        src={item.before_image_url}
                         alt="Before"
                         className="h-12 w-12 rounded-lg object-cover border-2 border-white shadow-sm"
                       />
-                      <img
-                        src={resolveAssetUrl(item.after_image_url)}
+                      <SubmissionPhoto
+                        src={item.after_image_url}
                         alt="After"
                         className="h-12 w-12 rounded-lg object-cover border-2 border-white shadow-sm"
                       />

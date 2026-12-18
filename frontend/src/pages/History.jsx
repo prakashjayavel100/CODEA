@@ -3,10 +3,11 @@ import { Link } from "react-router-dom";
 import { AlertCircle, Calendar, History as HistoryIcon, MapPin, RefreshCw, X } from "lucide-react";
 import LoadingSpinner from "../components/common/LoadingSpinner";
 import StatusBadge from "../components/common/StatusBadge";
+import SubmissionPhoto from "../components/common/SubmissionPhoto";
 import VerificationBreakdown from "../components/common/VerificationBreakdown";
 import CollegeMap from "../components/maps/CollegeMap";
 import { useAuth } from "../context/AuthContext";
-import { extractErrorMessage, resolveAssetUrl, studentApi } from "../services/api";
+import { extractErrorMessage, studentApi } from "../services/api";
 import { formatCoords } from "../utils/geo";
 
 const FILTERS = [
@@ -16,34 +17,6 @@ const FILTERS = [
   { label: "Failed Verification", value: "Failed Verification" },
   { label: "Pending Retry", value: "Pending Retry" },
 ];
-
-function SubmissionPhoto({ src, alt, className }) {
-  const [failed, setFailed] = useState(false);
-  const resolved = resolveAssetUrl(src);
-
-  useEffect(() => {
-    setFailed(false);
-  }, [src]);
-
-  if (!resolved || failed) {
-    return (
-      <div
-        className={`${className} flex items-center justify-center bg-cream text-[11px] font-medium text-sage-muted text-center p-2`}
-      >
-        Original photo unavailable
-      </div>
-    );
-  }
-
-  return (
-    <img
-      src={resolved}
-      alt={alt}
-      onError={() => setFailed(true)}
-      className={className}
-    />
-  );
-}
 
 export default function History() {
   const { refreshProfile } = useAuth();
@@ -104,9 +77,20 @@ export default function History() {
           </p>
         </div>
 
-        <Link to="/submit" className="eco-btn-primary self-start sm:self-auto">
-          Submit New Activity
-        </Link>
+        <div className="flex items-center gap-2 self-start sm:self-auto">
+          <button
+            type="button"
+            disabled={loading}
+            onClick={() => loadHistory(filter)}
+            className="eco-btn-secondary text-xs"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+            Refresh
+          </button>
+          <Link to="/submit" className="eco-btn-primary">
+            Submit New Activity
+          </Link>
+        </div>
       </div>
 
       <div className="flex flex-wrap gap-2">
@@ -214,8 +198,8 @@ export default function History() {
                     <span>
                       AI Score:{" "}
                       <strong className="text-ink">
-                        {item.cleanliness_improvement_score != null
-                          ? `${item.cleanliness_improvement_score}/100`
+                        {(item.improvement_score ?? item.activity_verification_score ?? item.cleanliness_improvement_score) != null
+                          ? `${item.improvement_score ?? item.activity_verification_score ?? item.cleanliness_improvement_score}/100`
                           : "N/A"}
                       </strong>
                     </span>

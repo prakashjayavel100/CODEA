@@ -1,4 +1,4 @@
-import { CheckCircle2, Info, MapPin, Sparkles, XCircle } from "lucide-react";
+import { CheckCircle2, Clock, Info, MapPin, MinusCircle, Sparkles, XCircle } from "lucide-react";
 
 function ScoreBar({ label, value, max }) {
   const pct = max > 0 ? Math.min(100, Math.round(((Number(value) || 0) / max) * 100)) : 0;
@@ -20,11 +20,23 @@ function ScoreBar({ label, value, max }) {
   );
 }
 
-export default function VerificationBreakdown({ submission }) {
+function CheckStepIcon({ status }) {
+  if (status === "passed") return <CheckCircle2 className="h-4 w-4 text-forest shrink-0 mt-0.5" />;
+  if (status === "failed") return <XCircle className="h-4 w-4 text-red-700 shrink-0 mt-0.5" />;
+  if (status === "pending") return <Clock className="h-4 w-4 text-amber-700 shrink-0 mt-0.5" />;
+  return <MinusCircle className="h-4 w-4 text-sage-muted shrink-0 mt-0.5" />;
+}
+
+export default function VerificationBreakdown({ submission, currentStudentPoints = null }) {
   if (!submission) return null;
   const ai = submission.ai_verification_result || {};
   const breakdown = ai.score_breakdown;
   const isApproved = submission.verification_status === "Approved";
+  const isCleaning = submission.activity_type === "cleaning";
+
+  const displayScore = isCleaning
+    ? submission.improvement_score ?? submission.cleanliness_improvement_score
+    : submission.activity_verification_score ?? ai.activity_score;
 
   const mainReason =
     ai.reason ||
@@ -33,8 +45,33 @@ export default function VerificationBreakdown({ submission }) {
     ai.activity_summary ||
     "Verification details recorded.";
 
+  const checks = submission.verification_checks || [];
+
   return (
     <div className="space-y-4">
+      {/* Step-by-step Verification Pipeline Results */}
+      {checks.length > 0 && (
+        <div className="rounded-xl border border-sage-border bg-white p-4 space-y-2.5">
+          <p className="text-xs font-bold uppercase tracking-wide text-forest">
+            Verification Pipeline Checks
+          </p>
+          <div className="space-y-2">
+            {checks.map((chk) => (
+              <div
+                key={chk.key}
+                className="flex items-start gap-2.5 rounded-lg bg-cream/70 border border-sage-border px-3 py-2 text-xs"
+              >
+                <CheckStepIcon status={chk.status} />
+                <div className="min-w-0">
+                  <p className="font-semibold text-ink">{chk.label}</p>
+                  <p className="text-sage-muted leading-relaxed">{chk.detail}</p>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Main Verdict & Detailed Reason */}
       <div
         className={`rounded-xl border p-4 text-sm space-y-1.5 ${
@@ -56,13 +93,18 @@ export default function VerificationBreakdown({ submission }) {
               ? "Why This Submission Was Approved"
               : submission.verification_status === "Pending Retry"
               ? "Why Verification Needs a Retry"
-              : "Why This Submission Failed Verification"}
+              : "Why This Submission Was Rejected / Failed"}
           </span>
         </div>
         <p className="leading-relaxed">{mainReason}</p>
-        <p className="text-xs font-bold text-forest pt-1">
-          Points Awarded: +{submission.points_awarded} pts
-        </p>
+        <div className="flex flex-wrap items-center gap-4 text-xs font-bold text-forest pt-1">
+          <span>Points Awarded: +{submission.points_awarded} pts</span>
+          {(currentStudentPoints != null || submission.student_total_points > 0) && (
+            <span>
+              Updated Student Total: {currentStudentPoints ?? submission.student_total_points} pts
+            </span>
+          )}
+        </div>
       </div>
 
       {/* GPS Geofence Metrics */}
@@ -102,28 +144,41 @@ export default function VerificationBreakdown({ submission }) {
       </div>
 
       {/* AI Vision Analysis & Rubric Breakdown */}
-      {(ai.before_condition || ai.after_condition || submission.cleanliness_improvement_score != null) && (
+      {(ai.before_condition || ai.after_condition || displayScore != null) && (
         <div className="rounded-xl border border-sage-border bg-white p-4 text-xs space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="font-bold uppercase tracking-wide text-forest inline-flex items-center gap-1.5">
               <Sparkles className="h-3.5 w-3.5" />
               AI Vision Audit {submission.ai_model ? `(${submission.ai_model})` : ""}
             </span>
-            {submission.cleanliness_improvement_score != null && (
+            {displayScore != null && (
               <span className="rounded-full bg-sage px-3 py-0.5 font-bold text-forest">
-                Total AI Score: {submission.cleanliness_improvement_score} / 100
+                {isCleaning ? "Cleaning Improvement Score" : "Activity Verification Score"}:{" "}
+                {displayScore} / 100
               </span>
             )}
           </div>
 
+          {ai.detected_activity && (
+            <p className="text-sage-muted">
+              Detected Activity in Photos: <strong className="text-ink">{ai.detected_activity}</strong>
+              {ai.evidence_quality && (
+                <>
+                  {" "}
+                  · Evidence Quality: <strong className="text-ink capitalize">{ai.evidence_quality}</strong>
+                </>
+              )}
+            </p>
+          )}
+
           {(ai.before_condition || ai.after_condition) && (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <div className="rounded-lg bg-cream p-3 border border-sage-border">
-                <p className="font-bold text-ink mb-1">Before Photo Observed</p>
+                <p className="font-bold text-ink mb-1">Initial Condition (Before)</p>
                 <p className="text-sage-muted leading-relaxed">{ai.before_condition}</p>
               </div>
               <div className="rounded-lg bg-cream p-3 border border-sage-border">
-                <p className="font-bold text-ink mb-1">After Photo Observed</p>
+                <p className="font-bold text-ink mb-1">Final Condition (After)</p>
                 <p className="text-sage-muted leading-relaxed">{ai.after_condition}</p>
               </div>
             </div>
@@ -153,7 +208,7 @@ export default function VerificationBreakdown({ submission }) {
             <div className="rounded-lg bg-sage/45 border border-sage-border p-3 space-y-1">
               <p className="font-bold text-forest inline-flex items-center gap-1">
                 <Info className="h-3.5 w-3.5" />
-                {isApproved ? "Highlights" : "How to Pass Verification"}
+                {isApproved ? "Verification Highlights" : "Instructions for Better Evidence"}
               </p>
               <ul className="list-disc list-inside space-y-0.5 text-ink">
                 {ai.improvement_tips.map((tip, idx) => (

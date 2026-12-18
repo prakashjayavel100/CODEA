@@ -26,5 +26,7 @@ def get_stored_image(file_id: str, db: Database = Depends(get_db)) -> Response:
         media_type=content_type,
         headers={
             "Cache-Control": "public, max-age=31536000, immutable",
+            "Cross-Origin-Resource-Policy": "cross-origin",
+            "Access-Control-Allow-Origin": "*",
         },
     )

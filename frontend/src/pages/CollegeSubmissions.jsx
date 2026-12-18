@@ -2,9 +2,10 @@ import { useEffect, useState } from "react";
 import { AlertCircle, BarChart3, ClipboardList, Eye, MapPin, X } from "lucide-react";
 import LoadingSpinner from "../components/common/LoadingSpinner";
 import StatusBadge from "../components/common/StatusBadge";
+import SubmissionPhoto from "../components/common/SubmissionPhoto";
 import VerificationBreakdown from "../components/common/VerificationBreakdown";
 import CollegeMap from "../components/maps/CollegeMap";
-import { collegeApi, extractErrorMessage, resolveAssetUrl } from "../services/api";
+import { collegeApi, extractErrorMessage } from "../services/api";
 import { formatCoords } from "../utils/geo";
 
 const STATUS_FILTERS = ["All", "Approved", "Rejected", "Failed Verification", "Pending Retry"];
@@ -12,6 +13,7 @@ const STATUS_FILTERS = ["All", "Approved", "Rejected", "Failed Verification", "P
 export default function CollegeSubmissions({ mode = "activities" }) {
   const [submissions, setSubmissions] = useState([]);
   const [statusFilter, setStatusFilter] = useState("All");
+  const [sortBy, setSortBy] = useState("highest_points");
   const [selected, setSelected] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -22,7 +24,8 @@ export default function CollegeSubmissions({ mode = "activities" }) {
       setLoading(true);
       setError("");
       try {
-        const params = statusFilter !== "All" ? { status: statusFilter } : {};
+        const params = { sort_by: sortBy };
+        if (statusFilter !== "All") params.status = statusFilter;
         const res = await collegeApi.listSubmissions(params);
         if (active) setSubmissions(res);
       } catch (err) {
@@ -35,15 +38,20 @@ export default function CollegeSubmissions({ mode = "activities" }) {
     return () => {
       active = false;
     };
-  }, [statusFilter]);
+  }, [statusFilter, sortBy]);
 
   const approvedCount = submissions.filter((s) => s.verification_status === "Approved").length;
-  const avgScoreItems = submissions.filter((s) => s.cleanliness_improvement_score != null);
+  const avgScoreItems = submissions.filter(
+    (s) => (s.improvement_score ?? s.activity_verification_score ?? s.cleanliness_improvement_score) != null
+  );
   const avgScore =
     avgScoreItems.length > 0
       ? Math.round(
-          avgScoreItems.reduce((sum, s) => sum + Number(s.cleanliness_improvement_score), 0) /
-            avgScoreItems.length
+          avgScoreItems.reduce(
+            (sum, s) =>
+              sum + Number(s.improvement_score ?? s.activity_verification_score ?? s.cleanliness_improvement_score),
+            0
+          ) / avgScoreItems.length
         )
       : null;
 
@@ -81,21 +89,39 @@ export default function CollegeSubmissions({ mode = "activities" }) {
         </div>
       )}
 
-      <div className="flex flex-wrap gap-2">
-        {STATUS_FILTERS.map((st) => (
-          <button
-            key={st}
-            type="button"
-            onClick={() => setStatusFilter(st)}
-            className={`rounded-full px-4 py-2 text-xs font-semibold border transition-colors ${
-              statusFilter === st
-                ? "bg-forest text-white border-forest"
-                : "bg-white text-ink border-sage-border hover:bg-sage"
-            }`}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap gap-2">
+          {STATUS_FILTERS.map((st) => (
+            <button
+              key={st}
+              type="button"
+              onClick={() => setStatusFilter(st)}
+              className={`rounded-full px-4 py-2 text-xs font-semibold border transition-colors ${
+                statusFilter === st
+                  ? "bg-forest text-white border-forest"
+                  : "bg-white text-ink border-sage-border hover:bg-sage"
+              }`}
+            >
+              {st}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex items-center gap-2">
+          <label htmlFor="college-sub-sort" className="text-xs font-semibold text-sage-muted">
+            Order by:
+          </label>
+          <select
+            id="college-sub-sort"
+            value={sortBy}
+            onChange={(e) => setSortBy(e.target.value)}
+            className="eco-input py-1.5 px-3 text-xs w-auto"
           >
-            {st}
-          </button>
-        ))}
+            <option value="highest_points">Highest Student Points First</option>
+            <option value="highest_score">Highest AI Score First</option>
+            <option value="newest">Newest Submissions First</option>
+          </select>
+        </div>
       </div>
 
       {error && (
@@ -133,6 +159,10 @@ export default function CollegeSubmissions({ mode = "activities" }) {
                     <td className="py-3.5 px-4">
                       <p className="font-semibold text-ink">{sub.student_name}</p>
                       <p className="text-xs font-mono text-sage-muted">{sub.student_register_id}</p>
+                      <p className="text-[11px] font-semibold text-forest mt-0.5">
+                        {sub.student_rank ? `Rank #${sub.student_rank} · ` : ""}
+                        {sub.student_total_points} total pts
+                      </p>
                     </td>
                     <td className="py-3.5 px-4">
                       <p className="font-medium text-ink">{sub.activity_name}</p>
@@ -142,13 +172,13 @@ export default function CollegeSubmissions({ mode = "activities" }) {
                     </td>
                     <td className="py-3.5 px-4">
                       <div className="flex gap-1.5">
-                        <img
-                          src={resolveAssetUrl(sub.before_image_url)}
+                        <SubmissionPhoto
+                          src={sub.before_image_url}
                           alt="Before"
                           className="h-10 w-10 rounded-lg object-cover border border-sage-border"
                         />
-                        <img
-                          src={resolveAssetUrl(sub.after_image_url)}
+                        <SubmissionPhoto
+                          src={sub.after_image_url}
                           alt="After"
                           className="h-10 w-10 rounded-lg object-cover border border-sage-border"
                         />
@@ -159,8 +189,8 @@ export default function CollegeSubmissions({ mode = "activities" }) {
                       <p>After: {sub.college_distance_after ?? "-"} m</p>
                     </td>
                     <td className="py-3.5 px-4 font-semibold text-ink">
-                      {sub.cleanliness_improvement_score != null
-                        ? `${sub.cleanliness_improvement_score}/100`
+                      {(sub.improvement_score ?? sub.activity_verification_score ?? sub.cleanliness_improvement_score) != null
+                        ? `${sub.improvement_score ?? sub.activity_verification_score ?? sub.cleanliness_improvement_score}/100`
                         : "N/A"}
                     </td>
                     <td className="py-3.5 px-4">
@@ -220,8 +250,8 @@ export default function CollegeSubmissions({ mode = "activities" }) {
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div className="space-y-1.5">
                 <p className="text-xs font-bold uppercase text-forest">Before Activity</p>
-                <img
-                  src={resolveAssetUrl(selected.before_image_url)}
+                <SubmissionPhoto
+                  src={selected.before_image_url}
                   alt="Before capture"
                   className="h-48 w-full rounded-xl object-cover border border-sage-border"
                 />
@@ -232,8 +262,8 @@ export default function CollegeSubmissions({ mode = "activities" }) {
               </div>
               <div className="space-y-1.5">
                 <p className="text-xs font-bold uppercase text-forest">After Activity</p>
-                <img
-                  src={resolveAssetUrl(selected.after_image_url)}
+                <SubmissionPhoto
+                  src={selected.after_image_url}
                   alt="After capture"
                   className="h-48 w-full rounded-xl object-cover border border-sage-border"
                 />

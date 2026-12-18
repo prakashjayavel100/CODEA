@@ -4,6 +4,7 @@ import ProtectedRoute from "./components/layout/ProtectedRoute";
 import { AuthProvider } from "./context/AuthContext";
 import Badges from "./pages/Badges";
 import CollegeDashboard from "./pages/CollegeDashboard";
+import CollegeLeaderboard from "./pages/CollegeLeaderboard";
 import CollegeLocation from "./pages/CollegeLocation";
 import CollegeLogin from "./pages/CollegeLogin";
 import CollegeProfile from "./pages/CollegeProfile";
@@ -43,6 +44,7 @@ export default function App() {
           <Route element={<ProtectedRoute allowedRole="college_admin" />}>
             <Route element={<AppLayout />}>
               <Route path="/college/dashboard" element={<CollegeDashboard />} />
+              <Route path="/college/leaderboard" element={<CollegeLeaderboard />} />
               <Route path="/college/students" element={<ManageStudents />} />
               <Route path="/college/activities" element={<CollegeSubmissions mode="activities" />} />
               <Route path="/college/results" element={<CollegeSubmissions mode="results" />} />

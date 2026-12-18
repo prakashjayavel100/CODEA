@@ -8,6 +8,7 @@ from pymongo import ASCENDING, DESCENDING
 from pymongo.database import Database
 from pymongo.errors import DuplicateKeyError
 
+from app.config import get_settings
 from app.schemas.college import (
     CollegeCreateRequest,
     CollegeLocationResponse,
@@ -51,6 +52,9 @@ def create_college(db: Database, payload: CollegeCreateRequest) -> CollegePublic
         "latitude": float(payload.latitude),
         "longitude": float(payload.longitude),
         "allowed_radius_meters": float(payload.allowed_radius_meters),
+        "max_gps_accuracy_meters": float(payload.max_gps_accuracy_meters)
+        if payload.max_gps_accuracy_meters is not None
+        else None,
         "created_at": now,
         "updated_at": now,
     }
@@ -101,6 +105,8 @@ def update_college_profile(
 
 
 def get_college_location(college: dict[str, Any]) -> CollegeLocationResponse:
+    custom_acc = college.get("max_gps_accuracy_meters")
+    effective_acc = float(custom_acc) if custom_acc is not None else float(get_settings().MAX_GPS_ACCURACY_METERS)
     return CollegeLocationResponse(
         college_id=str(college["_id"]),
         college_name=college["college_name"],
@@ -110,6 +116,7 @@ def get_college_location(college: dict[str, Any]) -> CollegeLocationResponse:
         latitude=float(college["latitude"]),
         longitude=float(college["longitude"]),
         allowed_radius_meters=float(college.get("allowed_radius_meters", 300.0)),
+        max_gps_accuracy_meters=effective_acc,
         updated_at=college.get("updated_at", college["created_at"]),
     )
 
@@ -125,6 +132,8 @@ def update_college_location(
         "allowed_radius_meters": float(payload.allowed_radius_meters),
         "updated_at": datetime.now(timezone.utc),
     }
+    if payload.max_gps_accuracy_meters is not None:
+        updates["max_gps_accuracy_meters"] = float(payload.max_gps_accuracy_meters)
     if payload.address is not None:
         updates["address"] = payload.address.strip()
 
@@ -205,7 +214,11 @@ def list_students_for_college(
             {"email": {"$regex": q, "$options": "i"}},
         ]
 
-    docs = list(db.students.find(query).sort([("total_points", DESCENDING), ("full_name", ASCENDING)]))
+    docs = list(
+        db.students.find(query).sort(
+            [("total_points", DESCENDING), ("completed_activities", DESCENDING), ("full_name", ASCENDING)]
+        )
+    )
     return [serialize_student(db, d) for d in docs]
 
 

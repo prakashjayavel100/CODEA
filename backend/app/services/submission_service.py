@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Any, Optional
+from typing import Any, List, Optional
 
 from bson import ObjectId
 from fastapi import HTTPException, UploadFile, status
@@ -9,8 +9,8 @@ from pymongo.database import Database
 
 from app.schemas.activity import SubmissionResponse
 from app.services.activity_service import get_activity_doc
-from app.services.ai_verification_service import analyze_before_after_images
-from app.services.gps_service import verify_gps_captures
+from app.services.ai_verification_service import AiAnalysisOutcome, analyze_before_after_images
+from app.services.gps_service import GpsVerificationResult, verify_gps_captures
 from app.services.history_service import serialize_submission
 from app.services.points_service import award_points_for_approved_submission
 from app.utils.image_storage import (
@@ -40,6 +40,157 @@ def _parse_iso_timestamp(raw_ts: str, label: str) -> datetime:
 def _delete_gridfs_files(db: Database, *file_ids: str) -> None:
     for fid in file_ids:
         delete_media_file_from_db(db, fid)
+
+
+def _build_verification_checks(
+    *,
+    gps_result: GpsVerificationResult,
+    ai_outcome: Optional[AiAnalysisOutcome],
+    activity: dict[str, Any],
+    final_status: str,
+) -> List[dict[str, str]]:
+    """Build explicit backend verification step results for transparent UI display."""
+    checks: List[dict[str, str]] = []
+
+    if gps_result.passed:
+        checks.append(
+            {
+                "key": "location",
+                "label": "College Location & GPS Check",
+                "status": "passed",
+                "detail": (
+                    f"Before ({gps_result.college_distance_before} m) and After ({gps_result.college_distance_after} m) "
+                    f"are inside the {int(gps_result.allowed_radius_meters)} m campus zone, within {int(gps_result.max_accuracy_meters)} m GPS accuracy limit, and {gps_result.distance_between_captures} m apart."
+                ),
+            }
+        )
+    else:
+        checks.append(
+            {
+                "key": "location",
+                "label": "College Location & GPS Check",
+                "status": "failed",
+                "detail": gps_result.reason or "GPS verification failed.",
+            }
+        )
+        checks.append(
+            {
+                "key": "activity_match",
+                "label": "Activity Image Verification",
+                "status": "skipped",
+                "detail": "Skipped because location verification did not pass.",
+            }
+        )
+        checks.append(
+            {
+                "key": "comparison",
+                "label": "Before & After Comparison",
+                "status": "skipped",
+                "detail": "Skipped because location verification did not pass.",
+            }
+        )
+        checks.append(
+            {
+                "key": "decision",
+                "label": "Final Verification Decision",
+                "status": "failed",
+                "detail": "Verification failed at GPS geofence check. Zero points awarded.",
+            }
+        )
+        return checks
+
+    if ai_outcome is None or not ai_outcome.success:
+        checks.append(
+            {
+                "key": "activity_match",
+                "label": "Activity Image Verification",
+                "status": "pending",
+                "detail": (ai_outcome.error_message if ai_outcome else "AI verification could not be completed."),
+            }
+        )
+        checks.append(
+            {
+                "key": "comparison",
+                "label": "Before & After Comparison",
+                "status": "pending",
+                "detail": "Awaiting retryable AI comparison.",
+            }
+        )
+        checks.append(
+            {
+                "key": "decision",
+                "label": "Final Verification Decision",
+                "status": "pending",
+                "detail": "Saved as Pending Retry. Zero points awarded until verified.",
+            }
+        )
+        return checks
+
+    # AI responded with validated structured JSON
+    if ai_outcome.activity_match:
+        checks.append(
+            {
+                "key": "activity_match",
+                "label": "Activity Image Verification",
+                "status": "passed",
+                "detail": f"Confirmed visual evidence matches '{activity['activity_name']}'.",
+            }
+        )
+    else:
+        detected = (ai_outcome.evaluation or {}).get("detected_activity", "unrelated scene")
+        checks.append(
+            {
+                "key": "activity_match",
+                "label": "Activity Image Verification",
+                "status": "failed",
+                "detail": f"Images do not match '{activity['activity_name']}' (detected: {detected}).",
+            }
+        )
+
+    comp_label = "Before & After Cleaning Comparison" if ai_outcome.is_cleaning else "Activity Evidence Evaluation"
+    if ai_outcome.retryable:
+        checks.append(
+            {
+                "key": "comparison",
+                "label": comp_label,
+                "status": "pending",
+                "detail": ai_outcome.error_message or "Images unclear; retry recommended.",
+            }
+        )
+    elif ai_outcome.passed_rules:
+        checks.append(
+            {
+                "key": "comparison",
+                "label": comp_label,
+                "status": "passed",
+                "detail": f"Score {ai_outcome.score}/100 with matching location and {ai_outcome.evidence_quality} evidence quality.",
+            }
+        )
+    else:
+        checks.append(
+            {
+                "key": "comparison",
+                "label": comp_label,
+                "status": "failed",
+                "detail": ai_outcome.error_message or "Before-and-after verification criteria not met.",
+            }
+        )
+
+    checks.append(
+        {
+            "key": "decision",
+            "label": "Final Verification Decision",
+            "status": "passed" if final_status == "Approved" else "pending" if final_status == "Pending Retry" else "failed",
+            "detail": (
+                f"Automatically approved (+{activity['points']} points awarded)."
+                if final_status == "Approved"
+                else "Pending retryable AI evaluation (0 points awarded)."
+                if final_status == "Pending Retry"
+                else "Rejected (0 points awarded)."
+            ),
+        }
+    )
+    return checks
 
 
 def create_camera_submission(
@@ -127,6 +278,7 @@ def create_camera_submission(
 
     # 3. Perform backend Haversine GPS verification against registered college location
     allowed_radius = float(college.get("allowed_radius_meters", 300.0))
+    custom_acc = college.get("max_gps_accuracy_meters")
     gps_result = verify_gps_captures(
         college_lat=float(college["latitude"]),
         college_lon=float(college["longitude"]),
@@ -139,6 +291,7 @@ def create_camera_submission(
         after_lon=after_longitude,
         after_accuracy=after_accuracy,
         after_timestamp=after_dt,
+        max_accuracy_meters=float(custom_acc) if custom_acc is not None else None,
     )
 
     now = datetime.now(timezone.utc)
@@ -161,12 +314,12 @@ def create_camera_submission(
         "before_image_url": before_url,
         "after_image_url": after_url,
         "image_hashes": [before_hash, after_hash],
-        "before_latitude": float(before_latitude),
-        "before_longitude": float(before_longitude),
+        "before_latitude": float(before_latitude) if before_latitude is not None else 0.0,
+        "before_longitude": float(before_longitude) if before_longitude is not None else 0.0,
         "before_accuracy": before_accuracy,
         "before_timestamp": before_dt,
-        "after_latitude": float(after_latitude),
-        "after_longitude": float(after_longitude),
+        "after_latitude": float(after_latitude) if after_latitude is not None else 0.0,
+        "after_longitude": float(after_longitude) if after_longitude is not None else 0.0,
         "after_accuracy": after_accuracy,
         "after_timestamp": after_dt,
         "college_distance_before": gps_result.college_distance_before,
@@ -178,17 +331,26 @@ def create_camera_submission(
         "ai_model": None,
         "ai_verification_result": None,
         "cleanliness_improvement_score": None,
+        "improvement_score": None,
+        "activity_verification_score": None,
         "verification_status": gps_result.status,
+        "verification_checks": [],
         "rejection_reason": gps_result.reason,
         "points_awarded": 0,
         "points_credited": False,
         "points_transaction_id": None,
         "created_at": now,
-        "verified_at": now if gps_result.status == "Failed Verification" else None,
+        "verified_at": now if not gps_result.passed else None,
     }
 
     # 4. Stop before AI if GPS verification failed
     if not gps_result.passed:
+        submission_doc["verification_checks"] = _build_verification_checks(
+            gps_result=gps_result,
+            ai_outcome=None,
+            activity=activity,
+            final_status="Failed Verification",
+        )
         res = db.submissions.insert_one(submission_doc)
         created = db.submissions.find_one({"_id": res.inserted_id})
         return serialize_submission(db, created)
@@ -212,7 +374,11 @@ def create_camera_submission(
 
     submission_doc["ai_model"] = ai_outcome.model
     submission_doc["ai_verification_result"] = ai_outcome.evaluation
-    submission_doc["cleanliness_improvement_score"] = ai_outcome.score
+    if ai_outcome.is_cleaning:
+        submission_doc["cleanliness_improvement_score"] = ai_outcome.score
+        submission_doc["improvement_score"] = ai_outcome.score
+    else:
+        submission_doc["activity_verification_score"] = ai_outcome.score
 
     if ai_outcome.retryable:
         submission_doc["verification_status"] = "Pending Retry"
@@ -224,6 +390,13 @@ def create_camera_submission(
         submission_doc["verification_status"] = "Rejected"
         submission_doc["rejection_reason"] = ai_outcome.error_message or "AI verification criteria were not met."
         submission_doc["verified_at"] = datetime.now(timezone.utc)
+
+    submission_doc["verification_checks"] = _build_verification_checks(
+        gps_result=gps_result,
+        ai_outcome=ai_outcome,
+        activity=activity,
+        final_status=submission_doc["verification_status"],
+    )
 
     res = db.submissions.insert_one(submission_doc)
     submission_oid = res.inserted_id
@@ -246,7 +419,7 @@ def retry_submission_ai_verification(
     student: dict[str, Any],
     submission_id: str,
 ) -> SubmissionResponse:
-    """Safely retry GPS/AI verification for a Pending Retry submission stored in MongoDB."""
+    """Safely retry AI verification for a Pending Retry submission stored in MongoDB."""
     oid = parse_object_id(submission_id, "submission ID")
     doc = db.submissions.find_one({"_id": oid})
     if not doc:
@@ -266,8 +439,8 @@ def retry_submission_ai_verification(
     if not activity or not college:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Activity or college record missing.")
 
-    # Re-evaluate GPS under current configured accuracy/geofence if GPS was Pending Retry
     allowed_radius = float(college.get("allowed_radius_meters", 300.0))
+    custom_acc = college.get("max_gps_accuracy_meters")
     gps_result = verify_gps_captures(
         college_lat=float(college["latitude"]),
         college_lon=float(college["longitude"]),
@@ -280,9 +453,16 @@ def retry_submission_ai_verification(
         after_lon=float(doc["after_longitude"]),
         after_accuracy=doc.get("after_accuracy"),
         after_timestamp=doc["after_timestamp"],
+        max_accuracy_meters=float(custom_acc) if custom_acc is not None else None,
     )
 
     if not gps_result.passed:
+        checks = _build_verification_checks(
+            gps_result=gps_result,
+            ai_outcome=None,
+            activity=activity,
+            final_status="Failed Verification",
+        )
         db.submissions.update_one(
             {"_id": oid, "points_credited": {"$ne": True}},
             {
@@ -291,6 +471,8 @@ def retry_submission_ai_verification(
                     "gps_verification_reason": gps_result.reason,
                     "verification_status": gps_result.status,
                     "rejection_reason": gps_result.reason,
+                    "verification_checks": checks,
+                    "verified_at": datetime.now(timezone.utc),
                 }
             },
         )
@@ -328,8 +510,16 @@ def retry_submission_ai_verification(
         "gps_verification_reason": None,
         "ai_model": ai_outcome.model,
         "ai_verification_result": ai_outcome.evaluation,
-        "cleanliness_improvement_score": ai_outcome.score,
     }
+    if ai_outcome.is_cleaning:
+        updates["cleanliness_improvement_score"] = ai_outcome.score
+        updates["improvement_score"] = ai_outcome.score
+        updates["activity_verification_score"] = None
+    else:
+        updates["cleanliness_improvement_score"] = None
+        updates["improvement_score"] = None
+        updates["activity_verification_score"] = ai_outcome.score
+
     if ai_outcome.retryable:
         updates["verification_status"] = "Pending Retry"
         updates["rejection_reason"] = ai_outcome.error_message
@@ -340,6 +530,13 @@ def retry_submission_ai_verification(
         updates["verification_status"] = "Rejected"
         updates["rejection_reason"] = ai_outcome.error_message or "AI verification criteria were not met."
         updates["verified_at"] = datetime.now(timezone.utc)
+
+    updates["verification_checks"] = _build_verification_checks(
+        gps_result=gps_result,
+        ai_outcome=ai_outcome,
+        activity=activity,
+        final_status=updates["verification_status"],
+    )
 
     db.submissions.update_one({"_id": oid, "points_credited": {"$ne": True}}, {"$set": updates})
 

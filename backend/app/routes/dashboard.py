@@ -117,7 +117,7 @@ def get_college_dashboard(
     )
     total_points = int(points_agg[0]["total"]) if points_agg else 0
 
-    top_board = get_leaderboard(db, college_id=college_oid, limit=5, include_demo=True)
+    top_board = get_leaderboard(db, college_id=college_oid, limit=10, include_demo=True)
     recent_docs = list(
         db.submissions.find({"college_id": college_oid}).sort("created_at", DESCENDING).limit(6)
     )

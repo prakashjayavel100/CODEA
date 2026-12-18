@@ -23,7 +23,7 @@ class Settings(BaseSettings):
     # GPS & Automatic Verification Thresholds
     DEFAULT_GEOFENCE_RADIUS_METERS: float = 300.0
     SAME_LOCATION_MAX_DISTANCE_METERS: float = 50.0
-    MAX_GPS_ACCURACY_METERS: float = 200.0
+    MAX_GPS_ACCURACY_METERS: float = 50.0
     MIN_CLEANING_SCORE: int = 60
 
     # Controlled college registration key (optional; used for X-Setup-Key on POST /api/colleges)

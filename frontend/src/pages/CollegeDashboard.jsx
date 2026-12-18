@@ -13,7 +13,8 @@ import {
 import Avatar from "../components/common/Avatar";
 import LoadingSpinner from "../components/common/LoadingSpinner";
 import StatusBadge from "../components/common/StatusBadge";
-import { collegeApi, extractErrorMessage, resolveAssetUrl } from "../services/api";
+import SubmissionPhoto from "../components/common/SubmissionPhoto";
+import { collegeApi, extractErrorMessage } from "../services/api";
 
 export default function CollegeDashboard() {
   const [data, setData] = useState(null);
@@ -148,13 +149,13 @@ export default function CollegeDashboard() {
                 >
                   <div className="flex items-center gap-3 min-w-0">
                     <div className="flex -space-x-2 shrink-0">
-                      <img
-                        src={resolveAssetUrl(sub.before_image_url)}
+                      <SubmissionPhoto
+                        src={sub.before_image_url}
                         alt="Before"
                         className="h-11 w-11 rounded-lg object-cover border-2 border-white"
                       />
-                      <img
-                        src={resolveAssetUrl(sub.after_image_url)}
+                      <SubmissionPhoto
+                        src={sub.after_image_url}
                         alt="After"
                         className="h-11 w-11 rounded-lg object-cover border-2 border-white"
                       />
@@ -184,8 +185,11 @@ export default function CollegeDashboard() {
           <div className="flex items-center justify-between mb-4">
             <h2 className="font-display text-lg font-bold text-ink flex items-center gap-1.5">
               <Award className="h-4.5 w-4.5 text-forest" />
-              Top Performing Students
+              Leaderboard (High Points)
             </h2>
+            <Link to="/college/leaderboard" className="text-xs font-semibold text-forest hover:underline">
+              Full List →
+            </Link>
           </div>
 
           {top_students.length === 0 ? (

@@ -31,6 +31,7 @@ const STUDENT_NAV = [
 
 const COLLEGE_NAV = [
   { to: "/college/dashboard", label: "Dashboard Overview", icon: LayoutDashboard },
+  { to: "/college/leaderboard", label: "Student Leaderboard", icon: Trophy },
   { to: "/college/students", label: "Manage Students", icon: Users },
   { to: "/college/activities", label: "All Student Activities", icon: ClipboardList },
   { to: "/college/results", label: "Activity Results", icon: BarChart3 },

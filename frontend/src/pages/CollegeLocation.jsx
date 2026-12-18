@@ -11,6 +11,7 @@ export default function CollegeLocation() {
   const [lat, setLat] = useState(12.9716);
   const [lng, setLng] = useState(77.5946);
   const [radius, setRadius] = useState(300);
+  const [maxAccuracy, setMaxAccuracy] = useState(150);
   const [address, setAddress] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
 
@@ -31,6 +32,7 @@ export default function CollegeLocation() {
         setLat(res.latitude);
         setLng(res.longitude);
         setRadius(res.allowed_radius_meters || 300);
+        setMaxAccuracy(res.max_gps_accuracy_meters || 150);
         setAddress(res.address || "");
       } catch (err) {
         if (active) setError(extractErrorMessage(err, "Unable to load college location settings."));
@@ -102,6 +104,7 @@ export default function CollegeLocation() {
         latitude: Number(lat),
         longitude: Number(lng),
         allowed_radius_meters: Number(radius),
+        max_gps_accuracy_meters: Number(maxAccuracy),
         address: address.trim() || undefined,
       });
       setLocationData(updated);
@@ -264,6 +267,26 @@ export default function CollegeLocation() {
             />
             <p className="text-[11px] text-sage-muted mt-1">
               Default is 300 metres. Students outside this circular perimeter cannot receive automatic approval.
+            </p>
+          </div>
+
+          <div>
+            <label htmlFor="loc-accuracy" className="block text-xs font-semibold text-ink mb-1">
+              Max GPS Accuracy Limit (metres)
+            </label>
+            <input
+              id="loc-accuracy"
+              type="number"
+              min="20"
+              max="300"
+              step="10"
+              required
+              value={maxAccuracy}
+              onChange={(e) => setMaxAccuracy(e.target.value)}
+              className="eco-input"
+            />
+            <p className="text-[11px] text-sage-muted mt-1">
+              Allows indoor/Wi-Fi fixes up to this accuracy tolerance (150 m recommended for laptops &amp; classrooms; 50 m for strict outdoor GPS).
             </p>
           </div>
 

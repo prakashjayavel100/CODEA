@@ -18,6 +18,7 @@ class CollegeCreateRequest(BaseModel):
     latitude: float = Field(..., ge=-90.0, le=90.0)
     longitude: float = Field(..., ge=-180.0, le=180.0)
     allowed_radius_meters: float = Field(default=300.0, ge=50.0, le=5000.0)
+    max_gps_accuracy_meters: Optional[float] = Field(default=None, ge=20.0, le=300.0)
 
     @field_validator("college_name", "college_code", "admin_name", "address", "city", "state")
     @classmethod
@@ -61,6 +62,7 @@ class CollegeLocationUpdate(BaseModel):
     latitude: float = Field(..., ge=-90.0, le=90.0)
     longitude: float = Field(..., ge=-180.0, le=180.0)
     allowed_radius_meters: float = Field(default=300.0, ge=50.0, le=5000.0)
+    max_gps_accuracy_meters: Optional[float] = Field(default=None, ge=20.0, le=300.0)
     address: Optional[str] = Field(default=None, min_length=3, max_length=240)
 
 
@@ -73,6 +75,7 @@ class CollegeLocationResponse(BaseModel):
     latitude: float
     longitude: float
     allowed_radius_meters: float
+    max_gps_accuracy_meters: float
     updated_at: datetime
 
 
@@ -89,6 +92,7 @@ class CollegePublicResponse(BaseModel):
     latitude: float
     longitude: float
     allowed_radius_meters: float
+    max_gps_accuracy_meters: float
     created_at: datetime
     updated_at: datetime
 

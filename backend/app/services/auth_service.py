@@ -6,10 +6,18 @@ from bson import ObjectId
 from fastapi import HTTPException, status
 from pymongo.database import Database
 
+from app.config import get_settings
 from app.schemas.college import CollegeAuthResponse, CollegeLoginRequest, CollegePublicResponse
 from app.schemas.student import LoginRequest, StudentAuthResponse, StudentProfileUpdate, StudentPublicResponse
 from app.services.leaderboard_service import compute_student_rank
 from app.utils.security import ROLE_COLLEGE_ADMIN, ROLE_STUDENT, create_access_token, verify_password
+
+
+def _effective_gps_accuracy(college: dict[str, Any]) -> float:
+    custom = college.get("max_gps_accuracy_meters")
+    if custom is not None:
+        return float(custom)
+    return float(get_settings().MAX_GPS_ACCURACY_METERS)
 
 
 def serialize_college(college: dict[str, Any]) -> CollegePublicResponse:
@@ -26,6 +34,7 @@ def serialize_college(college: dict[str, Any]) -> CollegePublicResponse:
         latitude=float(college["latitude"]),
         longitude=float(college["longitude"]),
         allowed_radius_meters=float(college.get("allowed_radius_meters", 300.0)),
+        max_gps_accuracy_meters=_effective_gps_accuracy(college),
         created_at=college["created_at"],
         updated_at=college.get("updated_at", college["created_at"]),
     )
@@ -50,6 +59,7 @@ def serialize_student(db: Database, student: dict[str, Any]) -> StudentPublicRes
             "latitude": float(college_doc["latitude"]),
             "longitude": float(college_doc["longitude"]),
             "allowed_radius_meters": float(college_doc.get("allowed_radius_meters", 300.0)),
+            "max_gps_accuracy_meters": _effective_gps_accuracy(college_doc),
         }
 
     return StudentPublicResponse(

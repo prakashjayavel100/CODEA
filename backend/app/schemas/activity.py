@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from typing import Any, List, Literal, Optional
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class ActivityResponse(BaseModel):
@@ -30,38 +30,95 @@ class ScoreBreakdown(BaseModel):
     photo_clarity: int = Field(default=0, ge=0, le=15)
 
 
+def _normalize_evidence_quality(value: Any) -> str:
+    if not isinstance(value, str):
+        raise ValueError("evidence_quality must be a string")
+    cleaned = value.strip().lower()
+    mapping = {
+        "very_low": "low",
+        "very low": "low",
+        "poor": "poor",
+        "low": "low",
+        "fair": "fair",
+        "medium": "medium",
+        "moderate": "medium",
+        "good": "good",
+        "high": "high",
+        "excellent": "excellent",
+    }
+    if cleaned not in mapping:
+        raise ValueError(f"Unsupported evidence_quality: {value}")
+    return mapping[cleaned]
+
+
+def _normalize_recommendation(value: Any) -> str:
+    if not isinstance(value, str):
+        raise ValueError("recommendation must be a string")
+    cleaned = value.strip().lower()
+    if cleaned in {"approve", "approved", "accept", "pass"}:
+        return "approve"
+    if cleaned in {"reject", "rejected", "deny", "fail"}:
+        return "reject"
+    if cleaned in {"retry", "uncertain", "inconclusive"}:
+        return "retry"
+    raise ValueError(f"Unsupported recommendation: {value}")
+
+
 class CleaningAiEvaluation(BaseModel):
     """Strict Pydantic validation schema for Groq Qwen cleaning-activity analysis."""
 
     activity_match: bool
     same_location_visual_match: bool
+    detected_activity: str = Field(default="Unknown", min_length=2, max_length=120)
     before_condition: str = Field(..., min_length=3, max_length=500)
     after_condition: str = Field(..., min_length=3, max_length=500)
-    cleanliness_improvement_score: int = Field(..., ge=0, le=100)
+    improvement_score: int = Field(..., ge=0, le=100)
+    cleanliness_improvement_score: Optional[int] = Field(default=None, ge=0, le=100)
     cleaning_summary: str = Field(..., min_length=3, max_length=600)
-    evidence_quality: Literal["poor", "fair", "good", "excellent"]
+    evidence_quality: Literal["poor", "low", "fair", "medium", "good", "high", "excellent"]
     recommendation: Literal["approve", "reject", "retry"]
     reason: str = Field(..., min_length=3, max_length=700)
     score_breakdown: Optional[ScoreBreakdown] = None
     visual_evidence_details: List[str] = Field(default_factory=list)
     improvement_tips: List[str] = Field(default_factory=list)
 
+    @field_validator("evidence_quality", mode="before")
+    @classmethod
+    def validate_quality(cls, v: Any) -> str:
+        return _normalize_evidence_quality(v)
+
+    @field_validator("recommendation", mode="before")
+    @classmethod
+    def validate_rec(cls, v: Any) -> str:
+        return _normalize_recommendation(v)
+
 
 class GeneralActivityAiEvaluation(BaseModel):
-    """Strict Pydantic validation schema for non-cleaning eco-activities (no cleanliness score)."""
+    """Strict Pydantic validation schema for non-cleaning eco-activities (no cleaning score)."""
 
     activity_match: bool
     same_location_visual_match: bool
+    detected_activity: str = Field(default="Unknown", min_length=2, max_length=120)
     before_condition: str = Field(..., min_length=3, max_length=500)
     after_condition: str = Field(..., min_length=3, max_length=500)
     activity_score: int = Field(..., ge=0, le=100)
     activity_summary: str = Field(..., min_length=3, max_length=600)
-    evidence_quality: Literal["poor", "fair", "good", "excellent"]
+    evidence_quality: Literal["poor", "low", "fair", "medium", "good", "high", "excellent"]
     recommendation: Literal["approve", "reject", "retry"]
     reason: str = Field(..., min_length=3, max_length=700)
     score_breakdown: Optional[ScoreBreakdown] = None
     visual_evidence_details: List[str] = Field(default_factory=list)
     improvement_tips: List[str] = Field(default_factory=list)
+
+    @field_validator("evidence_quality", mode="before")
+    @classmethod
+    def validate_quality(cls, v: Any) -> str:
+        return _normalize_evidence_quality(v)
+
+    @field_validator("recommendation", mode="before")
+    @classmethod
+    def validate_rec(cls, v: Any) -> str:
+        return _normalize_recommendation(v)
 
 
 class GpsCaptureMetadata(BaseModel):
@@ -71,11 +128,20 @@ class GpsCaptureMetadata(BaseModel):
     timestamp: datetime
 
 
+class VerificationCheckItem(BaseModel):
+    key: str
+    label: str
+    status: Literal["passed", "failed", "pending", "skipped"]
+    detail: str
+
+
 class SubmissionResponse(BaseModel):
     id: str
     student_id: str
     student_name: str = ""
     student_register_id: str = ""
+    student_total_points: int = 0
+    student_rank: Optional[int] = None
     college_id: str
     college_name: str = ""
     activity_id: str
@@ -106,7 +172,11 @@ class SubmissionResponse(BaseModel):
     ai_model: Optional[str] = None
     ai_verification_result: Optional[dict[str, Any]] = None
     cleanliness_improvement_score: Optional[int] = None
+    improvement_score: Optional[int] = None
+    activity_verification_score: Optional[int] = None
     verification_status: str
+    status_code: str = "pending"
+    verification_checks: List[VerificationCheckItem] = Field(default_factory=list)
     rejection_reason: Optional[str] = None
     points_awarded: int = 0
     points_transaction_id: Optional[str] = None

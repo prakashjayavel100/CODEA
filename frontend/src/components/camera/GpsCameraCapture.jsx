@@ -50,6 +50,7 @@ function CaptureCard({
       : null;
 
   const allowedRadius = collegeLocation?.allowed_radius_meters || 300;
+  const maxAccuracyLimit = collegeLocation?.max_gps_accuracy_meters ?? 150;
   const insideGeofence = distanceFromCollege != null ? distanceFromCollege <= allowedRadius : null;
 
   return (
@@ -95,7 +96,19 @@ function CaptureCard({
             </div>
             <div className="flex items-center justify-between gap-2 text-sage-muted">
               <span>GPS Accuracy</span>
-              <span>{capture.accuracy != null ? `±${Math.round(capture.accuracy)} m` : "N/A"}</span>
+              <span
+                className={
+                  capture.accuracy != null && capture.accuracy > maxAccuracyLimit
+                    ? "font-semibold text-amber-700"
+                    : "font-medium text-forest"
+                }
+              >
+                {capture.accuracy != null
+                  ? `±${Math.round(capture.accuracy)} m (${
+                      capture.accuracy <= maxAccuracyLimit ? "OK" : `>${Math.round(maxAccuracyLimit)}m`
+                    })`
+                  : "N/A"}
+              </span>
             </div>
             <div className="flex items-center justify-between gap-2 text-sage-muted">
               <span>Captured At</span>
@@ -246,9 +259,12 @@ export default function GpsCameraCapture({
             });
             const previewUrl = URL.createObjectURL(blob);
 
-            if (accuracy != null && accuracy > 200) {
+            const maxAccuracyLimit = collegeLocation?.max_gps_accuracy_meters ?? 150;
+            if (accuracy != null && accuracy > maxAccuracyLimit) {
               setAccuracyWarning(
-                `GPS accuracy reported as ±${Math.round(accuracy)} m (recommended <= 200 m). Move outdoors for stronger signal if verification fails.`
+                `GPS accuracy reported as ±${Math.round(accuracy)} m (campus limit is ${Math.round(
+                  maxAccuracyLimit
+                )} m). Move closer to an open window or outdoors for stronger signal if verification fails.`
               );
             }
 

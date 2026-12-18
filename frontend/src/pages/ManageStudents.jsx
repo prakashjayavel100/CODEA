@@ -13,7 +13,8 @@ import {
 import Avatar from "../components/common/Avatar";
 import LoadingSpinner from "../components/common/LoadingSpinner";
 import StatusBadge from "../components/common/StatusBadge";
-import { collegeApi, extractErrorMessage, resolveAssetUrl } from "../services/api";
+import SubmissionPhoto from "../components/common/SubmissionPhoto";
+import { collegeApi, extractErrorMessage } from "../services/api";
 
 const EMPTY_CREATE_FORM = {
   full_name: "",
@@ -642,13 +643,13 @@ export default function ManageStudents() {
                       <StatusBadge status={sub.verification_status} />
                     </div>
                     <div className="grid grid-cols-2 gap-2">
-                      <img
-                        src={resolveAssetUrl(sub.before_image_url)}
+                      <SubmissionPhoto
+                        src={sub.before_image_url}
                         alt="Before"
                         className="h-28 w-full object-cover rounded-lg border border-sage-border"
                       />
-                      <img
-                        src={resolveAssetUrl(sub.after_image_url)}
+                      <SubmissionPhoto
+                        src={sub.after_image_url}
                         alt="After"
                         className="h-28 w-full object-cover rounded-lg border border-sage-border"
                       />

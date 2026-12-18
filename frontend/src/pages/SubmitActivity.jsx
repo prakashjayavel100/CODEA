@@ -12,6 +12,7 @@ import {
 import GpsCameraCapture from "../components/camera/GpsCameraCapture";
 import LoadingSpinner from "../components/common/LoadingSpinner";
 import StatusBadge from "../components/common/StatusBadge";
+import SubmissionPhoto from "../components/common/SubmissionPhoto";
 import VerificationBreakdown from "../components/common/VerificationBreakdown";
 import CollegeMap from "../components/maps/CollegeMap";
 import { useAuth } from "../context/AuthContext";
@@ -34,15 +35,29 @@ export default function SubmitActivity() {
   const [retrying, setRetrying] = useState(false);
   const [error, setError] = useState("");
   const [result, setResult] = useState(null);
+  const [recentSubmissions, setRecentSubmissions] = useState([]);
+
+  const loadRecentSubmissions = async () => {
+    try {
+      const list = await studentApi.listMySubmissions("All");
+      setRecentSubmissions(Array.isArray(list) ? list.slice(0, 4) : []);
+    } catch {
+      // Non-blocking recent list refresh
+    }
+  };
 
   useEffect(() => {
     let active = true;
     async function load() {
       setLoading(true);
       try {
-        const list = await studentApi.listActivities();
+        const [list, recent] = await Promise.all([
+          studentApi.listActivities(),
+          studentApi.listMySubmissions("All").catch(() => []),
+        ]);
         if (!active) return;
         setActivities(list);
+        setRecentSubmissions(Array.isArray(recent) ? recent.slice(0, 4) : []);
         const requestedId = searchParams.get("activityId");
         const matched = list.find((item) => item.id === requestedId);
         setActivityId(matched ? matched.id : list[0]?.id || "");
@@ -122,7 +137,7 @@ export default function SubmitActivity() {
       setDescription("");
       setBeforeCapture(null);
       setAfterCapture(null);
-      await refreshProfile();
+      await Promise.all([refreshProfile(), loadRecentSubmissions()]);
     } catch (err) {
       setError(extractErrorMessage(err, "Submission failed. Please check your GPS captures and try again."));
     } finally {
@@ -137,7 +152,7 @@ export default function SubmitActivity() {
     try {
       const updated = await studentApi.retrySubmission(result.id);
       setResult(updated);
-      await refreshProfile();
+      await Promise.all([refreshProfile(), loadRecentSubmissions()]);
     } catch (err) {
       setError(extractErrorMessage(err, "Retry failed. Please try again shortly."));
     } finally {
@@ -166,6 +181,28 @@ export default function SubmitActivity() {
         </p>
       </div>
 
+      {/* Honest In-Flight Verification Progress (never claims approval before backend responds) */}
+      {submitting && (
+        <div className="eco-card p-6 border-forest/30 bg-sage/40 space-y-3">
+          <div className="flex items-center gap-2.5">
+            <RefreshCw className="h-5 w-5 text-forest animate-spin" />
+            <h2 className="font-display text-base font-bold text-ink">
+              Verifying Your Environmental Activity...
+            </h2>
+          </div>
+          <ul className="text-xs text-ink space-y-1.5 list-disc list-inside">
+            <li>
+              Checking college GPS location ({Math.round(collegeLocation?.allowed_radius_meters || 300)}m perimeter &amp;{" "}
+              {Math.round(collegeLocation?.max_gps_accuracy_meters || 150)}m accuracy limit)...
+            </li>
+            <li>Uploading Before &amp; After photos to centralized MongoDB storage...</li>
+            <li>Checking activity images against selected activity rubric...</li>
+            <li>Comparing Before &amp; After photographs with Groq Qwen Vision...</li>
+            <li>Awaiting final backend verification decision...</li>
+          </ul>
+        </div>
+      )}
+
       {/* Automatic Verification Result Banner */}
       {result && (
         <div className="eco-card p-6 border-forest/35 bg-sage/35 space-y-4">
@@ -188,7 +225,29 @@ export default function SubmitActivity() {
             <StatusBadge status={result.verification_status} />
           </div>
 
-          <VerificationBreakdown submission={result} />
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="space-y-1">
+              <p className="text-[11px] font-bold uppercase text-forest">Saved Before Photo (DB)</p>
+              <SubmissionPhoto
+                src={result.before_image_url}
+                alt="Saved Before photo"
+                className="h-44 w-full rounded-xl border border-sage-border bg-white"
+              />
+            </div>
+            <div className="space-y-1">
+              <p className="text-[11px] font-bold uppercase text-forest">Saved After Photo (DB)</p>
+              <SubmissionPhoto
+                src={result.after_image_url}
+                alt="Saved After photo"
+                className="h-44 w-full rounded-xl border border-sage-border bg-white"
+              />
+            </div>
+          </div>
+
+          <VerificationBreakdown
+            submission={result}
+            currentStudentPoints={student?.total_points}
+          />
 
           <div className="flex flex-wrap gap-3">
             {result.can_retry_ai && (
@@ -380,12 +439,61 @@ export default function SubmitActivity() {
             <ul className="text-xs text-sage-muted space-y-1 list-disc list-inside">
               <li>Both Before &amp; After camera photos required</li>
               <li>Both GPS captures within {Math.round(collegeLocation?.allowed_radius_meters || 300)}m of campus</li>
+              <li>GPS accuracy within {Math.round(collegeLocation?.max_gps_accuracy_meters || 150)}m</li>
               <li>Capture spots within 50m of each other</li>
               <li>Groq Qwen AI score &ge; {selectedActivity?.minimum_ai_score || 60}/100</li>
             </ul>
           </div>
         </aside>
       </div>
+
+      {recentSubmissions.length > 0 && (
+        <section className="eco-card p-6 space-y-4">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h2 className="font-display text-lg font-bold text-ink">
+                Recent Submissions Synced to Database
+              </h2>
+              <p className="text-xs text-sage-muted">
+                Photos uploaded from either mobile or desktop web are stored centrally and appear here immediately.
+              </p>
+            </div>
+            <Link to="/history" className="text-xs font-semibold text-forest hover:underline">
+              Full History →
+            </Link>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {recentSubmissions.map((sub) => (
+              <div
+                key={sub.id}
+                className="rounded-xl border border-sage-border bg-cream/60 p-3.5 space-y-2.5"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-display font-bold text-sm text-ink">
+                    {sub.activity_name}
+                  </span>
+                  <StatusBadge status={sub.verification_status} />
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <SubmissionPhoto
+                    src={sub.before_image_url}
+                    alt="Before photo"
+                    className="h-24 w-full rounded-lg border border-sage-border bg-white"
+                  />
+                  <SubmissionPhoto
+                    src={sub.after_image_url}
+                    alt="After photo"
+                    className="h-24 w-full rounded-lg border border-sage-border bg-white"
+                  />
+                </div>
+                <p className="text-[11px] text-sage-muted truncate">
+                  {new Date(sub.created_at).toLocaleString()} · +{sub.points_awarded} pts
+                </p>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
     </div>
   );
 }
