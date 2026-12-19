@@ -1,224 +1,365 @@
-import { CheckCircle2, Clock, Info, MapPin, MinusCircle, Sparkles, XCircle } from "lucide-react";
+import { Award, CheckCircle2, Clock, MapPin, ScanSearch, Sparkles, XCircle } from "lucide-react";
+import { formatCoords } from "../../utils/geo";
+import SubmissionPhoto from "./SubmissionPhoto";
 
-function ScoreBar({ label, value, max }) {
-  const pct = max > 0 ? Math.min(100, Math.round(((Number(value) || 0) / max) * 100)) : 0;
+function truncateShort(text, maxLen = 160) {
+  if (!text) return "";
+  const clean = String(text).replace(/\s+/g, " ").trim();
+  if (clean.length <= maxLen) return clean;
+  return `${clean.slice(0, maxLen - 1).trimEnd()}…`;
+}
+
+function getToneClasses(tone) {
+  if (tone === "green") {
+    return {
+      card: "border-emerald-400 bg-emerald-50/90 text-emerald-950",
+      badge: "bg-forest text-white",
+      title: "text-forest",
+      sub: "text-emerald-900",
+    };
+  }
+  if (tone === "amber") {
+    return {
+      card: "border-amber-300 bg-amber-50/90 text-amber-950",
+      badge: "bg-amber-600 text-white",
+      title: "text-amber-800",
+      sub: "text-amber-900",
+    };
+  }
+  return {
+    card: "border-red-300 bg-red-50/90 text-red-950",
+    badge: "bg-red-700 text-white",
+    title: "text-red-700",
+    sub: "text-red-900",
+  };
+}
+
+function DetectionChips({ detections = [], isAfter = false }) {
+  if (!Array.isArray(detections) || detections.length === 0) {
+    return (
+      <p className="text-xs font-medium text-sage-muted">
+        No objects detected above threshold
+      </p>
+    );
+  }
   return (
-    <div className="space-y-1">
-      <div className="flex items-center justify-between text-[11px]">
-        <span className="text-ink font-medium">{label}</span>
-        <span className="font-bold text-forest">
-          {value ?? 0} / {max}
+    <div className="flex flex-wrap gap-1.5">
+      {detections.slice(0, 6).map((det, idx) => (
+        <span
+          key={idx}
+          className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-semibold ${
+            isAfter
+              ? "bg-emerald-50 border-emerald-200 text-forest"
+              : "bg-amber-50 border-amber-200 text-amber-900"
+          }`}
+        >
+          {det.label} · {det.confidence}%
         </span>
-      </div>
-      <div className="h-2 w-full rounded-full bg-sage overflow-hidden">
-        <div
-          className="h-full rounded-full bg-forest transition-all duration-300"
-          style={{ width: `${pct}%` }}
-        />
-      </div>
+      ))}
     </div>
   );
 }
 
-function CheckStepIcon({ status }) {
-  if (status === "passed") return <CheckCircle2 className="h-4 w-4 text-forest shrink-0 mt-0.5" />;
-  if (status === "failed") return <XCircle className="h-4 w-4 text-red-700 shrink-0 mt-0.5" />;
-  if (status === "pending") return <Clock className="h-4 w-4 text-amber-700 shrink-0 mt-0.5" />;
-  return <MinusCircle className="h-4 w-4 text-sage-muted shrink-0 mt-0.5" />;
-}
-
-export default function VerificationBreakdown({ submission, currentStudentPoints = null }) {
+export default function VerificationBreakdown({
+  submission,
+  currentStudentPoints = null,
+  showOriginalImages = false,
+}) {
   if (!submission) return null;
+
   const ai = submission.ai_verification_result || {};
-  const breakdown = ai.score_breakdown;
   const isApproved = submission.verification_status === "Approved";
+  const isPending = submission.verification_status === "Pending Retry";
+  const gpsPassed = submission.gps_verification_status === "Passed";
   const isCleaning = submission.activity_type === "cleaning";
 
   const displayScore = isCleaning
     ? submission.improvement_score ?? submission.cleanliness_improvement_score
     : submission.activity_verification_score ?? ai.activity_score;
 
+  const gradeLabel = ai.grade || (isApproved ? "A" : isPending ? "-" : "F");
+  const totalBalance = currentStudentPoints ?? submission.student_total_points ?? 0;
+
+  const yoloBefore = submission.yolo_detection_result?.before_detections || [];
+  const yoloAfter = submission.yolo_detection_result?.after_detections || [];
+  const yoloComp = submission.yolo_detection_result?.comparison;
+
+  const beforeLatLng = formatCoords(submission.before_latitude, submission.before_longitude);
+  const afterLatLng = formatCoords(submission.after_latitude, submission.after_longitude);
+
+  // Box 1: College Location & GPS Check
+  const gpsTone = getToneClasses(gpsPassed ? "green" : "red");
+
+  // Box 2: Activity Image Verification
+  const activityMatched = gpsPassed && ai.activity_match === true && isApproved;
+  const activityTone = getToneClasses(
+    !gpsPassed ? "red" : isPending ? "amber" : activityMatched ? "green" : "red"
+  );
+  let activityHeadline = `Images match '${submission.activity_name}'`;
+  if (!gpsPassed) {
+    activityHeadline = "Skipped (Location check failed)";
+  } else if (isPending) {
+    activityHeadline = "Pending AI Verification";
+  } else if (!activityMatched) {
+    activityHeadline = `Images do not match '${submission.activity_name}'`;
+  }
+
+  // Box 3: Final Verification & Score Reason
+  const finalTone = getToneClasses(isApproved ? "green" : isPending ? "amber" : "red");
+  const finalStatusText = isApproved
+    ? "PASSED · Approved"
+    : isPending
+    ? "PENDING · Retry"
+    : `FAILED · ${submission.verification_status}`;
+
+  // Box 4: Total Points & Grade
+  const pointsTone = getToneClasses(isApproved ? "green" : isPending ? "amber" : "red");
+
   const mainReason =
     ai.reason ||
     submission.rejection_reason ||
     ai.cleaning_summary ||
     ai.activity_summary ||
-    "Verification details recorded.";
+    "";
 
-  const checks = submission.verification_checks || [];
+  const cleanedList = Array.isArray(ai.cleaned_items) ? ai.cleaned_items.slice(0, 3) : [];
+  const remainingList = Array.isArray(ai.remaining_items) ? ai.remaining_items.slice(0, 3) : [];
+
+  let pointsExplanation = "Verification did not pass · 0 pts awarded.";
+  if (isApproved) {
+    if (
+      submission.activity_points &&
+      submission.points_awarded < submission.activity_points &&
+      displayScore != null
+    ) {
+      pointsExplanation = `Score ${displayScore}/100 (partial completion) → ${displayScore}% of ${submission.activity_points} pts = +${submission.points_awarded} pts.`;
+    } else if (displayScore != null) {
+      pointsExplanation = `Score ${displayScore}/100 (≥80 full credit) → Full +${submission.points_awarded} pts awarded.`;
+    } else {
+      pointsExplanation = `Verified & approved → +${submission.points_awarded} pts awarded.`;
+    }
+  } else if (isPending) {
+    pointsExplanation = "Awaiting AI retry · 0 pts awarded yet.";
+  }
 
   return (
     <div className="space-y-4">
-      {/* Step-by-step Verification Pipeline Results */}
-      {checks.length > 0 && (
-        <div className="rounded-xl border border-sage-border bg-white p-4 space-y-2.5">
-          <p className="text-xs font-bold uppercase tracking-wide text-forest">
-            Verification Pipeline Checks
-          </p>
-          <div className="space-y-2">
-            {checks.map((chk) => (
-              <div
-                key={chk.key}
-                className="flex items-start gap-2.5 rounded-lg bg-cream/70 border border-sage-border px-3 py-2 text-xs"
-              >
-                <CheckStepIcon status={chk.status} />
-                <div className="min-w-0">
-                  <p className="font-semibold text-ink">{chk.label}</p>
-                  <p className="text-sage-muted leading-relaxed">{chk.detail}</p>
-                </div>
+      {/* 4 Images View: Before, After, YOLO Before, YOLO After */}
+      <div className="rounded-xl border border-sage-border bg-white p-4 space-y-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-xs sm:text-sm font-bold uppercase tracking-wide text-forest inline-flex items-center gap-1.5">
+            <ScanSearch className="h-4 w-4" />
+            {showOriginalImages ? "Captured & YOLO Object Detection Photos (4)" : "YOLO Object Detection Photos"}
+          </span>
+          {yoloComp && (
+            <span className="rounded-full bg-sage px-2.5 py-0.5 text-xs font-semibold text-ink">
+              Objects: {yoloComp.before_total_objects ?? 0} Before →{" "}
+              {yoloComp.after_total_objects ?? 0} After
+              {yoloComp.waste_reduction_percent != null
+                ? ` (${Math.round(yoloComp.waste_reduction_percent)}% reduction)`
+                : ""}
+            </span>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+          {showOriginalImages && (
+            <>
+              <div className="space-y-1">
+                <p className="text-xs font-bold uppercase text-forest">1. Before Activity</p>
+                <SubmissionPhoto
+                  src={submission.before_image_url}
+                  alt="Before activity"
+                  fit="contain"
+                  zoomable={true}
+                  className="h-56 w-full rounded-xl border border-sage-border bg-ink/5"
+                />
               </div>
-            ))}
-          </div>
-        </div>
-      )}
+              <div className="space-y-1">
+                <p className="text-xs font-bold uppercase text-forest">2. After Activity</p>
+                <SubmissionPhoto
+                  src={submission.after_image_url}
+                  alt="After activity"
+                  fit="contain"
+                  zoomable={true}
+                  className="h-56 w-full rounded-xl border border-sage-border bg-ink/5"
+                />
+              </div>
+            </>
+          )}
 
-      {/* Main Verdict & Detailed Reason */}
-      <div
-        className={`rounded-xl border p-4 text-sm space-y-1.5 ${
-          isApproved
-            ? "border-emerald-200 bg-emerald-50/70 text-ink"
-            : submission.verification_status === "Pending Retry"
-            ? "border-amber-200 bg-amber-50/70 text-ink"
-            : "border-red-200 bg-red-50/70 text-ink"
-        }`}
-      >
-        <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wide">
-          {isApproved ? (
-            <CheckCircle2 className="h-4 w-4 text-forest" />
+          {submission.before_annotated_image_url && (
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-bold uppercase text-ink">
+                  {showOriginalImages ? "3. YOLO Detection — Before (%)" : "YOLO Detection — Before (%)"}
+                </p>
+                {yoloComp?.before_avg_confidence > 0 && (
+                  <span className="text-xs font-semibold text-amber-800">
+                    Avg {yoloComp.before_avg_confidence}%
+                  </span>
+                )}
+              </div>
+              <SubmissionPhoto
+                src={submission.before_annotated_image_url}
+                alt="YOLO annotated before activity"
+                fit="contain"
+                zoomable={true}
+                className="h-56 w-full rounded-xl border border-sage-border bg-ink/5"
+              />
+              <DetectionChips detections={yoloBefore} />
+            </div>
+          )}
+
+          {submission.after_annotated_image_url && (
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-bold uppercase text-ink">
+                  {showOriginalImages ? "4. YOLO Detection — After (%)" : "YOLO Detection — After (%)"}
+                </p>
+                {yoloComp?.after_avg_confidence > 0 && (
+                  <span className="text-xs font-semibold text-forest">
+                    Avg {yoloComp.after_avg_confidence}%
+                  </span>
+                )}
+              </div>
+              <SubmissionPhoto
+                src={submission.after_annotated_image_url}
+                alt="YOLO annotated after activity"
+                fit="contain"
+                zoomable={true}
+                className="h-56 w-full rounded-xl border border-sage-border bg-ink/5"
+              />
+              <DetectionChips detections={yoloAfter} isAfter={true} />
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* 4 Clean Highlighted Verification Boxes (Balanced Text Size) */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+        {/* Box 1: College Location & GPS Check */}
+        <div className={`rounded-xl border-2 p-4 space-y-2 ${gpsTone.card}`}>
+          <div className="flex items-center justify-between gap-2">
+            <span className={`font-display text-sm font-bold inline-flex items-center gap-1.5 ${gpsTone.title}`}>
+              <MapPin className="h-4 w-4 shrink-0" />
+              College Location &amp; GPS Check
+            </span>
+            <span className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${gpsTone.badge}`}>
+              {gpsPassed ? "Passed" : "Failed"}
+            </span>
+          </div>
+          <p className="font-display text-base sm:text-lg font-bold leading-snug">
+            Before ({submission.college_distance_before ?? "-"} m) · After (
+            {submission.college_distance_after ?? "-"} m)
+          </p>
+          <div className={`text-xs space-y-0.5 font-mono ${gpsTone.sub}`}>
+            <p>Before Lat/Lng: {beforeLatLng}</p>
+            <p>After Lat/Lng: {afterLatLng}</p>
+          </div>
+          <p className={`text-xs ${gpsTone.sub}`}>
+            {gpsPassed
+              ? `Spot Gap: ${submission.distance_between_captures ?? 0} m · Accuracy: ±${Math.round(
+                  submission.before_accuracy ?? 0
+                )} m / ±${Math.round(submission.after_accuracy ?? 0)} m`
+              : truncateShort(submission.gps_verification_reason, 130)}
+          </p>
+        </div>
+
+        {/* Box 2: Activity Image Verification */}
+        <div className={`rounded-xl border-2 p-4 space-y-2 ${activityTone.card}`}>
+          <div className="flex items-center justify-between gap-2">
+            <span className={`font-display text-sm font-bold inline-flex items-center gap-1.5 ${activityTone.title}`}>
+              <Sparkles className="h-4 w-4 shrink-0" />
+              Activity Image Verification
+            </span>
+            <span className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${activityTone.badge}`}>
+              {!gpsPassed ? "Skipped" : isPending ? "Pending" : activityMatched ? "Matched" : "Mismatch"}
+            </span>
+          </div>
+          <p className="font-display text-base sm:text-lg font-bold leading-snug">
+            {activityHeadline}
+          </p>
+          {(ai.before_condition || ai.after_condition) ? (
+            <div className={`text-xs space-y-1 leading-relaxed ${activityTone.sub}`}>
+              {ai.before_condition && (
+                <p>
+                  <strong>Before:</strong> {truncateShort(ai.before_condition, 135)}
+                </p>
+              )}
+              {ai.after_condition && (
+                <p>
+                  <strong>After:</strong> {truncateShort(ai.after_condition, 135)}
+                </p>
+              )}
+            </div>
           ) : (
-            <XCircle className="h-4 w-4 text-red-700" />
-          )}
-          <span>
-            {isApproved
-              ? "Why This Submission Was Approved"
-              : submission.verification_status === "Pending Retry"
-              ? "Why Verification Needs a Retry"
-              : "Why This Submission Was Rejected / Failed"}
-          </span>
-        </div>
-        <p className="leading-relaxed">{mainReason}</p>
-        <div className="flex flex-wrap items-center gap-4 text-xs font-bold text-forest pt-1">
-          <span>Points Awarded: +{submission.points_awarded} pts</span>
-          {(currentStudentPoints != null || submission.student_total_points > 0) && (
-            <span>
-              Updated Student Total: {currentStudentPoints ?? submission.student_total_points} pts
-            </span>
+            mainReason && <p className={`text-xs leading-relaxed ${activityTone.sub}`}>{truncateShort(mainReason, 140)}</p>
           )}
         </div>
-      </div>
 
-      {/* GPS Geofence Metrics */}
-      <div className="rounded-xl border border-sage-border bg-white p-4 text-xs space-y-2">
-        <div className="flex items-center justify-between gap-2">
-          <span className="font-bold uppercase tracking-wide text-forest inline-flex items-center gap-1.5">
-            <MapPin className="h-3.5 w-3.5" />
-            GPS Geofence Verification
-          </span>
-          <span
-            className={`font-semibold ${
-              submission.gps_verification_status === "Passed" ? "text-forest" : "text-red-700"
-            }`}
-          >
-            {submission.gps_verification_status}
-          </span>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
-          <div className="rounded-lg bg-cream p-2.5 border border-sage-border">
-            <p className="text-[11px] text-sage-muted">Before Campus Dist.</p>
-            <p className="font-bold text-ink">{submission.college_distance_before ?? "-"} m</p>
-          </div>
-          <div className="rounded-lg bg-cream p-2.5 border border-sage-border">
-            <p className="text-[11px] text-sage-muted">After Campus Dist.</p>
-            <p className="font-bold text-ink">{submission.college_distance_after ?? "-"} m</p>
-          </div>
-          <div className="rounded-lg bg-cream p-2.5 border border-sage-border">
-            <p className="text-[11px] text-sage-muted">Before ↔ After Gap</p>
-            <p className="font-bold text-ink">{submission.distance_between_captures ?? "-"} m</p>
-          </div>
-        </div>
-
-        {submission.gps_verification_reason && (
-          <p className="text-red-700 pt-1">{submission.gps_verification_reason}</p>
-        )}
-      </div>
-
-      {/* AI Vision Analysis & Rubric Breakdown */}
-      {(ai.before_condition || ai.after_condition || displayScore != null) && (
-        <div className="rounded-xl border border-sage-border bg-white p-4 text-xs space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="font-bold uppercase tracking-wide text-forest inline-flex items-center gap-1.5">
-              <Sparkles className="h-3.5 w-3.5" />
-              AI Vision Audit {submission.ai_model ? `(${submission.ai_model})` : ""}
+        {/* Box 3: Final Verification + Why This Score / 100 */}
+        <div className={`rounded-xl border-2 p-4 space-y-2 ${finalTone.card}`}>
+          <div className="flex items-center justify-between gap-2">
+            <span className={`font-display text-sm font-bold inline-flex items-center gap-1.5 ${finalTone.title}`}>
+              {isApproved ? (
+                <CheckCircle2 className="h-4 w-4 shrink-0" />
+              ) : isPending ? (
+                <Clock className="h-4 w-4 shrink-0" />
+              ) : (
+                <XCircle className="h-4 w-4 shrink-0" />
+              )}
+              Final Verification
             </span>
-            {displayScore != null && (
-              <span className="rounded-full bg-sage px-3 py-0.5 font-bold text-forest">
-                {isCleaning ? "Cleaning Improvement Score" : "Activity Verification Score"}:{" "}
-                {displayScore} / 100
-              </span>
+            <span className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${finalTone.badge}`}>
+              Grade {gradeLabel}
+            </span>
+          </div>
+          <p className="font-display text-base sm:text-lg font-bold leading-snug">
+            {finalStatusText}
+            {displayScore != null ? ` · Score ${displayScore}/100` : ""}
+          </p>
+          <div className={`text-xs space-y-1 leading-relaxed ${finalTone.sub}`}>
+            {mainReason && (
+              <p>
+                <strong>Why {displayScore != null ? `${displayScore}/100` : "this result"}:</strong>{" "}
+                {truncateShort(mainReason, 190)}
+              </p>
+            )}
+            {cleanedList.length > 0 && (
+              <p>
+                <strong>Done:</strong> {cleanedList.join("; ")}
+              </p>
+            )}
+            {remainingList.length > 0 && (
+              <p>
+                <strong>Remaining / Deducted:</strong> {remainingList.join("; ")}
+              </p>
             )}
           </div>
-
-          {ai.detected_activity && (
-            <p className="text-sage-muted">
-              Detected Activity in Photos: <strong className="text-ink">{ai.detected_activity}</strong>
-              {ai.evidence_quality && (
-                <>
-                  {" "}
-                  · Evidence Quality: <strong className="text-ink capitalize">{ai.evidence_quality}</strong>
-                </>
-              )}
-            </p>
-          )}
-
-          {(ai.before_condition || ai.after_condition) && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              <div className="rounded-lg bg-cream p-3 border border-sage-border">
-                <p className="font-bold text-ink mb-1">Initial Condition (Before)</p>
-                <p className="text-sage-muted leading-relaxed">{ai.before_condition}</p>
-              </div>
-              <div className="rounded-lg bg-cream p-3 border border-sage-border">
-                <p className="font-bold text-ink mb-1">Final Condition (After)</p>
-                <p className="text-sage-muted leading-relaxed">{ai.after_condition}</p>
-              </div>
-            </div>
-          )}
-
-          {breakdown && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-              <ScoreBar label="Activity Relevance" value={breakdown.activity_relevance} max={25} />
-              <ScoreBar label="Location Consistency" value={breakdown.location_consistency} max={25} />
-              <ScoreBar label="Measurable Impact" value={breakdown.measurable_impact} max={35} />
-              <ScoreBar label="Photo Clarity" value={breakdown.photo_clarity} max={15} />
-            </div>
-          )}
-
-          {Array.isArray(ai.visual_evidence_details) && ai.visual_evidence_details.length > 0 && (
-            <div className="pt-1">
-              <p className="font-bold text-ink mb-1">Visual Evidence Checks</p>
-              <ul className="list-disc list-inside space-y-1 text-sage-muted">
-                {ai.visual_evidence_details.map((obs, idx) => (
-                  <li key={idx}>{obs}</li>
-                ))}
-              </ul>
-            </div>
-          )}
-
-          {Array.isArray(ai.improvement_tips) && ai.improvement_tips.length > 0 && (
-            <div className="rounded-lg bg-sage/45 border border-sage-border p-3 space-y-1">
-              <p className="font-bold text-forest inline-flex items-center gap-1">
-                <Info className="h-3.5 w-3.5" />
-                {isApproved ? "Verification Highlights" : "Instructions for Better Evidence"}
-              </p>
-              <ul className="list-disc list-inside space-y-0.5 text-ink">
-                {ai.improvement_tips.map((tip, idx) => (
-                  <li key={idx}>{tip}</li>
-                ))}
-              </ul>
-            </div>
-          )}
         </div>
-      )}
+
+        {/* Box 4: Total Points & Grade */}
+        <div className={`rounded-xl border-2 p-4 space-y-2 ${pointsTone.card}`}>
+          <div className="flex items-center justify-between gap-2">
+            <span className={`font-display text-sm font-bold inline-flex items-center gap-1.5 ${pointsTone.title}`}>
+              <Award className="h-4 w-4 shrink-0" />
+              Total Points &amp; Grade
+            </span>
+            <span className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${pointsTone.badge}`}>
+              Grade {gradeLabel}
+            </span>
+          </div>
+          <p className="font-display text-lg sm:text-xl font-extrabold leading-snug">
+            +{submission.points_awarded} pts
+            {submission.activity_points ? ` / ${submission.activity_points} pts` : ""}
+          </p>
+          <p className={`text-xs font-semibold ${pointsTone.sub}`}>{pointsExplanation}</p>
+          <p className={`text-sm font-bold pt-0.5 ${pointsTone.sub}`}>
+            Total Balance: {totalBalance} pts · Grade: {gradeLabel}
+          </p>
+        </div>
+      </div>
     </div>
   );
 }

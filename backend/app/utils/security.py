@@ -10,9 +10,10 @@ from bson import ObjectId
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pymongo.database import Database
+from pymongo.errors import PyMongoError
 
 from app.config import get_settings
-from app.database.mongodb import get_db
+from app.database.mongodb import get_db, mongo_manager
 
 _password_hasher = PasswordHasher()
 _bearer_scheme = HTTPBearer(auto_error=False)
@@ -111,6 +112,19 @@ def _extract_payload(credentials: Optional[HTTPAuthorizationCredentials]) -> dic
     return payload
 
 
+def _find_one_or_503(collection, query: dict[str, Any]) -> Optional[dict[str, Any]]:
+    """Execute a MongoDB auth lookup and convert transient/socket errors into HTTP 503 (preserving CORS)."""
+    try:
+        return collection.find_one(query)
+    except PyMongoError as exc:
+        mongo_manager.connected = False
+        mongo_manager.connection_error = f"MongoDB query failed: {exc}"
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Database connection failed or timed out. Run the backend in a standard terminal with network access to MongoDB Atlas.",
+        )
+
+
 def get_current_student(
     credentials: Optional[HTTPAuthorizationCredentials] = Depends(_bearer_scheme),
     db: Database = Depends(get_db),
@@ -123,7 +137,7 @@ def get_current_student(
             detail="Student credentials are required to access this resource.",
         )
 
-    student = db.students.find_one({"_id": ObjectId(payload["sub"])})
+    student = _find_one_or_503(db.students, {"_id": ObjectId(payload["sub"])})
     if not student:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -134,6 +148,11 @@ def get_current_student(
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Your student account has been deactivated by your college administrator.",
+        )
+    if student.get("account_status") == "pending":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Your account is pending activation. Please activate your account via email.",
         )
     return student
 
@@ -150,7 +169,7 @@ def get_current_college_admin(
             detail="College administrator access is required.",
         )
 
-    college = db.colleges.find_one({"_id": ObjectId(payload["sub"])})
+    college = _find_one_or_503(db.colleges, {"_id": ObjectId(payload["sub"])})
     if not college:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -170,17 +189,19 @@ def get_current_actor(
     oid = ObjectId(payload["sub"])
 
     if role == ROLE_COLLEGE_ADMIN:
-        college = db.colleges.find_one({"_id": oid})
+        college = _find_one_or_503(db.colleges, {"_id": oid})
         if not college:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="College account not found.")
         return {"role": ROLE_COLLEGE_ADMIN, "doc": college}
 
     if role == ROLE_STUDENT:
-        student = db.students.find_one({"_id": oid})
+        student = _find_one_or_503(db.students, {"_id": oid})
         if not student:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Student account not found.")
         if not student.get("is_active", True):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Student account is deactivated.")
+        if student.get("account_status") == "pending":
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Student account is pending activation.")
         return {"role": ROLE_STUDENT, "doc": student}
 
     raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid role in authentication token.")

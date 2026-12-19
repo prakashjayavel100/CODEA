@@ -4,8 +4,10 @@ import {
   CheckCircle2,
   Edit3,
   Eye,
+  Mail,
   Plus,
   Search,
+  Send,
   Trash2,
   Users,
   X,
@@ -14,6 +16,7 @@ import Avatar from "../components/common/Avatar";
 import LoadingSpinner from "../components/common/LoadingSpinner";
 import StatusBadge from "../components/common/StatusBadge";
 import SubmissionPhoto from "../components/common/SubmissionPhoto";
+import { useAuth } from "../context/AuthContext";
 import { collegeApi, extractErrorMessage } from "../services/api";
 
 const EMPTY_CREATE_FORM = {
@@ -28,7 +31,16 @@ const EMPTY_CREATE_FORM = {
   state: "",
 };
 
+const INVITE_BADGE_STYLES = {
+  Pending: "bg-amber-50 text-amber-800 border-amber-200",
+  Sent: "bg-blue-50 text-blue-700 border-blue-200",
+  Accepted: "bg-emerald-50 text-forest border-emerald-200",
+  Expired: "bg-orange-50 text-orange-800 border-orange-200",
+  Failed: "bg-red-50 text-red-700 border-red-200",
+};
+
 export default function ManageStudents() {
+  const { college } = useAuth();
   const [students, setStudents] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -39,10 +51,12 @@ export default function ManageStudents() {
   const [departmentFilter, setDepartmentFilter] = useState("All");
   const [yearFilter, setYearFilter] = useState("All");
 
-  // Create modal
+  // Create & Invite modal
   const [createOpen, setCreateOpen] = useState(false);
+  const [inviteMode, setInviteMode] = useState(true);
   const [createForm, setCreateForm] = useState(EMPTY_CREATE_FORM);
   const [saving, setSaving] = useState(false);
+  const [resendingId, setResendingId] = useState(null);
 
   // Edit modal
   const [editingStudent, setEditingStudent] = useState(null);
@@ -51,6 +65,7 @@ export default function ManageStudents() {
   // Detail/History modal
   const [detailData, setDetailData] = useState(null);
   const [detailLoading, setDetailLoading] = useState(false);
+  const [removingSubId, setRemovingSubId] = useState(null);
 
   const loadStudents = async () => {
     setLoading(true);
@@ -101,15 +116,54 @@ export default function ManageStudents() {
     setError("");
     setNotice("");
     try {
-      const created = await collegeApi.createStudent(createForm);
-      setStudents((prev) => [created, ...prev]);
-      setCreateOpen(false);
-      setCreateForm(EMPTY_CREATE_FORM);
-      setNotice(`Student account created for ${created.full_name} (${created.student_id}).`);
+      if (inviteMode) {
+        const { password: _unused, ...invitePayload } = createForm;
+        const res = await collegeApi.inviteStudent(invitePayload);
+        setStudents((prev) => [res.student, ...prev]);
+        setCreateOpen(false);
+        setCreateForm(EMPTY_CREATE_FORM);
+        if (res.email_sent) {
+          setNotice(res.message);
+        } else {
+          setError(res.message || "Student saved as pending, but invitation email failed to send.");
+        }
+      } else {
+        const created = await collegeApi.createStudent(createForm);
+        setStudents((prev) => [created, ...prev]);
+        setCreateOpen(false);
+        setCreateForm(EMPTY_CREATE_FORM);
+        setNotice(`Student account created for ${created.full_name} (${created.student_id}).`);
+      }
     } catch (err) {
-      setError(extractErrorMessage(err, "Could not create student account."));
+      setError(extractErrorMessage(err, "Could not add student."));
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleResendInvitation = async (st) => {
+    if (
+      !window.confirm(
+        `Send a fresh 1-hour activation link to ${st.full_name} (${st.email})? Any previous unused link will be invalidated.`
+      )
+    ) {
+      return;
+    }
+    setResendingId(st.id);
+    setError("");
+    setNotice("");
+    try {
+      const res = await collegeApi.resendInvitation(st.id);
+      setStudents((prev) => prev.map((s) => (s.id === st.id ? res.student : s)));
+      if (res.email_sent) {
+        setNotice(res.message);
+      } else {
+        setError(res.message || "Failed to resend invitation email.");
+      }
+    } catch (err) {
+      setError(extractErrorMessage(err, "Could not resend invitation."));
+    } finally {
+      setResendingId(null);
     }
   };
 
@@ -174,6 +228,34 @@ export default function ManageStudents() {
     }
   };
 
+  const handleRemoveStudentSubmission = async (sub) => {
+    const ptsNote =
+      sub.points_awarded > 0
+        ? ` This will deduct ${sub.points_awarded} pts from ${detailData.student.full_name}.`
+        : "";
+    if (!window.confirm(`Remove "${sub.activity_name}" for ${detailData.student.full_name}?${ptsNote}`)) {
+      return;
+    }
+    setRemovingSubId(sub.id);
+    setError("");
+    setNotice("");
+    try {
+      const res = await collegeApi.deleteSubmission(sub.id);
+      setNotice(
+        `Removed "${sub.activity_name}" for ${detailData.student.full_name}${
+          res.points_revoked > 0 ? ` (-${res.points_revoked} pts deducted)` : ""
+        }.`
+      );
+      const refreshed = await collegeApi.getStudentDetail(detailData.student.id);
+      setDetailData(refreshed);
+      await loadStudents();
+    } catch (err) {
+      setError(extractErrorMessage(err, "Could not remove activity."));
+    } finally {
+      setRemovingSubId(null);
+    }
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -192,11 +274,18 @@ export default function ManageStudents() {
 
         <button
           type="button"
-          onClick={() => setCreateOpen(true)}
+          onClick={() => {
+            setCreateForm({
+              ...EMPTY_CREATE_FORM,
+              city: college?.city || "",
+              state: college?.state || "",
+            });
+            setCreateOpen(true);
+          }}
           className="eco-btn-primary self-start sm:self-auto"
         >
           <Plus className="h-4 w-4" />
-          Add Student Account
+          Add Student &amp; Send Invitation
         </button>
       </div>
 
@@ -235,7 +324,7 @@ export default function ManageStudents() {
         >
           {departments.map((d) => (
             <option key={d} value={d}>
-              {d === "All" ? "All Departments / Classes" : d}
+              {d === "All" ? "All Departments" : d}
             </option>
           ))}
         </select>
@@ -248,7 +337,7 @@ export default function ManageStudents() {
         >
           {years.map((y) => (
             <option key={y} value={y}>
-              {y === "All" ? "All Years / Classes" : y}
+              {y === "All" ? "All Years" : y}
             </option>
           ))}
         </select>
@@ -259,16 +348,16 @@ export default function ManageStudents() {
         <LoadingSpinner label="Loading college students..." />
       ) : (
         <div className="eco-card overflow-hidden">
-          <div className="overflow-x-auto">
+          <div className="max-h-[430px] overflow-y-auto overflow-x-auto">
             <table className="w-full text-left border-collapse text-sm">
-              <thead>
+              <thead className="sticky top-0 z-10 bg-sage/95 backdrop-blur-sm">
                 <tr className="border-b border-sage-border bg-sage/40 text-xs font-bold uppercase tracking-wide text-sage-muted">
                   <th className="py-3.5 px-4">Student</th>
                   <th className="py-3.5 px-4">Student ID</th>
                   <th className="py-3.5 px-4 hidden md:table-cell">Department &amp; Year</th>
                   <th className="py-3.5 px-4 text-right">Points</th>
                   <th className="py-3.5 px-4 text-right">Rank</th>
-                  <th className="py-3.5 px-4">Status</th>
+                  <th className="py-3.5 px-4">Invitation / Status</th>
                   <th className="py-3.5 px-4 text-right">Actions</th>
                 </tr>
               </thead>
@@ -304,18 +393,60 @@ export default function ManageStudents() {
                         #{st.rank || "-"}
                       </td>
                       <td className="py-3.5 px-4">
-                        <span
-                          className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
-                            st.is_active
-                              ? "bg-emerald-50 text-forest border border-emerald-200"
-                              : "bg-slate-100 text-slate-600 border border-slate-300"
-                          }`}
-                        >
-                          {st.is_active ? "Active" : "Deactivated"}
-                        </span>
+                        <div className="space-y-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span
+                              className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                                !st.is_active
+                                  ? "bg-slate-100 text-slate-600 border border-slate-300"
+                                  : st.account_status === "pending"
+                                  ? "bg-amber-50 text-amber-800 border border-amber-200"
+                                  : "bg-emerald-50 text-forest border border-emerald-200"
+                              }`}
+                            >
+                              {!st.is_active
+                                ? "Deactivated"
+                                : st.account_status === "pending"
+                                ? "Pending Activation"
+                                : "Active"}
+                            </span>
+                            {st.invitation_status && (
+                              <span
+                                className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold border ${
+                                  INVITE_BADGE_STYLES[st.invitation_status] ||
+                                  "bg-cream text-ink border-sage-border"
+                                }`}
+                              >
+                                Invite: {st.invitation_status}
+                              </span>
+                            )}
+                          </div>
+                          {st.invitation_created_at && (
+                            <p className="text-[11px] text-sage-muted">
+                              Invited {new Date(st.invitation_created_at).toLocaleDateString()}
+                            </p>
+                          )}
+                          {st.invitation_status === "Failed" && st.invitation_last_error && (
+                            <p className="text-[11px] text-red-700 max-w-[220px] truncate" title={st.invitation_last_error}>
+                              {st.invitation_last_error}
+                            </p>
+                          )}
+                        </div>
                       </td>
                       <td className="py-3.5 px-4 text-right">
                         <div className="inline-flex items-center gap-1.5">
+                          {(st.account_status === "pending" ||
+                            ["Pending", "Sent", "Expired", "Failed"].includes(st.invitation_status)) && (
+                            <button
+                              type="button"
+                              disabled={resendingId === st.id}
+                              onClick={() => handleResendInvitation(st)}
+                              className="rounded-lg p-1.5 text-blue-700 hover:bg-blue-50 disabled:opacity-50"
+                              title="Resend email invitation"
+                            >
+                              <Mail className={`h-4 w-4 ${resendingId === st.id ? "animate-pulse" : ""}`} />
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => openStudentDetail(st)}
@@ -364,15 +495,37 @@ export default function ManageStudents() {
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between pb-3 border-b border-sage-border mb-4">
-              <h2 className="font-display text-xl font-bold text-ink">
-                Create Student Account
-              </h2>
+              <div>
+                <h2 className="font-display text-xl font-bold text-ink">
+                  {inviteMode ? "Add Student & Send Email Invitation" : "Create Student Account"}
+                </h2>
+                {college?.college_name && (
+                  <p className="text-xs text-sage-muted mt-0.5">
+                    College: <strong className="text-forest">{college.college_name}</strong>
+                  </p>
+                )}
+              </div>
               <button
                 type="button"
                 onClick={() => setCreateOpen(false)}
                 className="rounded-lg p-1.5 text-sage-muted hover:bg-sage"
               >
                 <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="mb-4 rounded-xl bg-sage/45 border border-sage-border p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="text-ink font-medium">
+                {inviteMode
+                  ? "Student receives a 1-hour activation link via Gmail SMTP to set their own password."
+                  : "Manual mode: set an initial password directly without sending an email."}
+              </span>
+              <button
+                type="button"
+                onClick={() => setInviteMode((m) => !m)}
+                className="font-semibold text-forest hover:underline shrink-0"
+              >
+                {inviteMode ? "Use manual password instead" : "Switch to Email Invitation"}
               </button>
             </div>
 
@@ -407,30 +560,30 @@ export default function ManageStudents() {
                   className="eco-input"
                 />
               </div>
+              {!inviteMode && (
+                <div>
+                  <label className="block text-xs font-semibold text-ink mb-1">Initial Password (min 8 chars) *</label>
+                  <input
+                    type="password"
+                    required
+                    minLength={8}
+                    value={createForm.password}
+                    onChange={(e) => setCreateForm((p) => ({ ...p, password: e.target.value }))}
+                    className="eco-input"
+                  />
+                </div>
+              )}
               <div>
-                <label className="block text-xs font-semibold text-ink mb-1">Initial Password (min 8 chars) *</label>
+                <label className="block text-xs font-semibold text-ink mb-1">Institution Type</label>
                 <input
-                  type="password"
-                  required
-                  minLength={8}
-                  value={createForm.password}
-                  onChange={(e) => setCreateForm((p) => ({ ...p, password: e.target.value }))}
-                  className="eco-input"
+                  type="text"
+                  readOnly
+                  value="College"
+                  className="eco-input bg-sage/35 text-ink font-medium cursor-not-allowed"
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold text-ink mb-1">Institution Type</label>
-                <select
-                  value={createForm.institution_type}
-                  onChange={(e) => setCreateForm((p) => ({ ...p, institution_type: e.target.value }))}
-                  className="eco-input"
-                >
-                  <option value="College">College</option>
-                  <option value="School">School</option>
-                </select>
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-ink mb-1">Department / Class *</label>
+                <label className="block text-xs font-semibold text-ink mb-1">Department *</label>
                 <input
                   type="text"
                   required
@@ -475,7 +628,16 @@ export default function ManageStudents() {
                   Cancel
                 </button>
                 <button type="submit" disabled={saving} className="eco-btn-primary">
-                  {saving ? "Creating..." : "Create Student"}
+                  {inviteMode ? (
+                    <>
+                      <Send className="h-4 w-4" />
+                      {saving ? "Sending Invitation..." : "Add Student & Send Invitation"}
+                    </>
+                  ) : saving ? (
+                    "Creating..."
+                  ) : (
+                    "Create Student"
+                  )}
                 </button>
               </div>
             </form>
@@ -518,7 +680,7 @@ export default function ManageStudents() {
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold text-ink mb-1">Department / Class</label>
+                <label className="block text-xs font-semibold text-ink mb-1">Department</label>
                 <input
                   type="text"
                   required
@@ -640,23 +802,39 @@ export default function ManageStudents() {
                   <div key={sub.id} className="rounded-xl border border-sage-border p-4 space-y-2">
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-semibold text-ink text-sm">{sub.activity_name}</span>
-                      <StatusBadge status={sub.verification_status} />
+                      <div className="flex items-center gap-2">
+                        <StatusBadge status={sub.verification_status} />
+                        <button
+                          type="button"
+                          disabled={removingSubId === sub.id}
+                          onClick={() => handleRemoveStudentSubmission(sub)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-2.5 py-1 text-[11px] font-semibold text-red-700 hover:bg-red-100 disabled:opacity-50"
+                          title="Remove this student's activity"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                          Remove
+                        </button>
+                      </div>
                     </div>
                     <div className="grid grid-cols-2 gap-2">
                       <SubmissionPhoto
                         src={sub.before_image_url}
                         alt="Before"
-                        className="h-28 w-full object-cover rounded-lg border border-sage-border"
+                        fit="contain"
+                        zoomable={true}
+                        className="h-36 w-full rounded-lg border border-sage-border bg-ink/5"
                       />
                       <SubmissionPhoto
                         src={sub.after_image_url}
                         alt="After"
-                        className="h-28 w-full object-cover rounded-lg border border-sage-border"
+                        fit="contain"
+                        zoomable={true}
+                        className="h-36 w-full rounded-lg border border-sage-border bg-ink/5"
                       />
                     </div>
                     <p className="text-xs text-sage-muted">
                       Campus Dist: {sub.college_distance_after ?? "-"} m · AI Score:{" "}
-                      {sub.cleanliness_improvement_score ?? "N/A"} · Points: +{sub.points_awarded}
+                      {sub.improvement_score ?? sub.activity_verification_score ?? sub.cleanliness_improvement_score ?? "N/A"} · Points: +{sub.points_awarded}
                     </p>
                   </div>
                 ))}

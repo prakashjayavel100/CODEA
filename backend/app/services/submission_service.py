@@ -9,13 +9,16 @@ from pymongo.database import Database
 
 from app.schemas.activity import SubmissionResponse
 from app.services.activity_service import get_activity_doc
-from app.services.ai_verification_service import AiAnalysisOutcome, analyze_before_after_images
+from app.services.ai_verification_service import AiAnalysisOutcome, analyze_before_after_images, compute_letter_grade
 from app.services.gps_service import GpsVerificationResult, verify_gps_captures
 from app.services.history_service import serialize_submission
-from app.services.points_service import award_points_for_approved_submission
+from app.services.location_lock_service import check_spot_available_for_student, release_student_lock
+from app.services.points_service import award_points_for_approved_submission, revoke_points_for_deleted_submission
+from app.services.yolo_detection_service import YoloPairAnalysis, detect_and_annotate_pair
 from app.utils.image_storage import (
     delete_media_file_from_db,
     read_image_bytes_from_db_or_disk,
+    store_generated_image_in_db,
     validate_and_store_image_in_db,
 )
 from app.utils.security import parse_object_id
@@ -42,12 +45,23 @@ def _delete_gridfs_files(db: Database, *file_ids: str) -> None:
         delete_media_file_from_db(db, fid)
 
 
+def _compute_awarded_points(base_points: int, score: Optional[int], final_status: str) -> int:
+    """Award full marks for complete cleanups (>=80), proportional marks for partial cleanups (60-79), else 0."""
+    if final_status != "Approved":
+        return 0
+    if score is None or score >= 80:
+        return int(base_points)
+    return max(1, round(int(base_points) * (float(score) / 100.0)))
+
+
 def _build_verification_checks(
     *,
     gps_result: GpsVerificationResult,
+    yolo_outcome: Optional[YoloPairAnalysis] = None,
     ai_outcome: Optional[AiAnalysisOutcome],
     activity: dict[str, Any],
     final_status: str,
+    awarded_points: int = 0,
 ) -> List[dict[str, str]]:
     """Build explicit backend verification step results for transparent UI display."""
     checks: List[dict[str, str]] = []
@@ -98,6 +112,28 @@ def _build_verification_checks(
             }
         )
         return checks
+
+    if yolo_outcome is not None:
+        if yolo_outcome.success:
+            comp = yolo_outcome.comparison or {}
+            checks.append(
+                {
+                    "key": "yolo_detection",
+                    "label": f"YOLO Object Detection ({yolo_outcome.model_name})",
+                    "status": "passed",
+                    "detail": comp.get("summary")
+                    or f"Detected {len(yolo_outcome.before_detections)} BEFORE and {len(yolo_outcome.after_detections)} AFTER objects.",
+                }
+            )
+        else:
+            checks.append(
+                {
+                    "key": "yolo_detection",
+                    "label": f"YOLO Object Detection ({yolo_outcome.model_name})",
+                    "status": "pending",
+                    "detail": yolo_outcome.error_message or "YOLO detection skipped cleanly.",
+                }
+            )
 
     if ai_outcome is None or not ai_outcome.success:
         checks.append(
@@ -176,21 +212,60 @@ def _build_verification_checks(
             }
         )
 
+    grade_label = compute_letter_grade(ai_outcome.score) if ai_outcome else "N/A"
+    base_pts = int(activity["points"])
     checks.append(
         {
             "key": "decision",
             "label": "Final Verification Decision",
             "status": "passed" if final_status == "Approved" else "pending" if final_status == "Pending Retry" else "failed",
             "detail": (
-                f"Automatically approved (+{activity['points']} points awarded)."
+                (
+                    f"Automatically approved — Grade {grade_label} ({ai_outcome.score}/100): Full +{awarded_points}/{base_pts} points awarded."
+                    if awarded_points >= base_pts
+                    else f"Partial completion approved — Grade {grade_label} ({ai_outcome.score}/100): Proportional +{awarded_points}/{base_pts} points awarded."
+                )
                 if final_status == "Approved"
                 else "Pending retryable AI evaluation (0 points awarded)."
                 if final_status == "Pending Retry"
-                else "Rejected (0 points awarded)."
+                else f"Rejected — Grade {grade_label} (0 points awarded)."
             ),
         }
     )
     return checks
+
+
+def _run_yolo_and_store_annotations(
+    db: Database,
+    *,
+    student_id_str: str,
+    before_bytes: bytes,
+    after_bytes: bytes,
+    activity: dict[str, Any],
+) -> tuple[YoloPairAnalysis, Optional[str], Optional[str], Optional[str], Optional[str]]:
+    yolo_outcome = detect_and_annotate_pair(
+        before_bytes=before_bytes,
+        after_bytes=after_bytes,
+        activity=activity,
+    )
+    before_yolo_url = None
+    before_yolo_file_id = None
+    after_yolo_url = None
+    after_yolo_file_id = None
+    if yolo_outcome.success and yolo_outcome.before_annotated_bytes and yolo_outcome.after_annotated_bytes:
+        before_yolo_url, before_yolo_file_id = store_generated_image_in_db(
+            db,
+            image_bytes=yolo_outcome.before_annotated_bytes,
+            student_id=student_id_str,
+            slot="before_yolo",
+        )
+        after_yolo_url, after_yolo_file_id = store_generated_image_in_db(
+            db,
+            image_bytes=yolo_outcome.after_annotated_bytes,
+            student_id=student_id_str,
+            slot="after_yolo",
+        )
+    return yolo_outcome, before_yolo_url, before_yolo_file_id, after_yolo_url, after_yolo_file_id
 
 
 def create_camera_submission(
@@ -276,6 +351,20 @@ def create_camera_submission(
             detail="Duplicate submission detected: one of these captured photographs was already submitted.",
         )
 
+    # 2b. Reject if another student currently freezes this 10m campus spot
+    if before_latitude is not None and before_longitude is not None:
+        try:
+            check_spot_available_for_student(
+                db,
+                student_oid=student["_id"],
+                college_oid=college_oid,
+                latitude=float(before_latitude),
+                longitude=float(before_longitude),
+            )
+        except HTTPException:
+            _delete_gridfs_files(db, before_file_id, after_file_id)
+            raise
+
     # 3. Perform backend Haversine GPS verification against registered college location
     allowed_radius = float(college.get("allowed_radius_meters", 300.0))
     custom_acc = college.get("max_gps_accuracy_meters")
@@ -345,6 +434,7 @@ def create_camera_submission(
 
     # 4. Stop before AI if GPS verification failed
     if not gps_result.passed:
+        release_student_lock(db, student_oid=student["_id"], target_status="released")
         submission_doc["verification_checks"] = _build_verification_checks(
             gps_result=gps_result,
             ai_outcome=None,
@@ -355,7 +445,23 @@ def create_camera_submission(
         created = db.submissions.find_one({"_id": res.inserted_id})
         return serialize_submission(db, created)
 
-    # 5. GPS passed -> invoke Groq Qwen vision analysis with in-memory bytes
+    # 5. GPS passed -> run YOLO object detection + store annotated photos -> Groq Qwen vision
+    yolo_outcome, before_yolo_url, before_yolo_file_id, after_yolo_url, after_yolo_file_id = (
+        _run_yolo_and_store_annotations(
+            db,
+            student_id_str=student_id_str,
+            before_bytes=before_bytes,
+            after_bytes=after_bytes,
+            activity=activity,
+        )
+    )
+    submission_doc["before_yolo_file_id"] = before_yolo_file_id
+    submission_doc["after_yolo_file_id"] = after_yolo_file_id
+    submission_doc["before_annotated_image_url"] = before_yolo_url
+    submission_doc["after_annotated_image_url"] = after_yolo_url
+    submission_doc["yolo_model"] = yolo_outcome.model_name
+    submission_doc["yolo_detection_result"] = yolo_outcome.to_metadata_dict()
+
     gps_summary = (
         f"Before distance from campus: {gps_result.college_distance_before:.1f} m; "
         f"After distance from campus: {gps_result.college_distance_after:.1f} m; "
@@ -370,6 +476,7 @@ def create_camera_submission(
         description=cleaned_desc,
         college_name=college["college_name"],
         gps_summary=gps_summary,
+        yolo_summary=yolo_outcome.to_metadata_dict(),
     )
 
     submission_doc["ai_model"] = ai_outcome.model
@@ -391,23 +498,33 @@ def create_camera_submission(
         submission_doc["rejection_reason"] = ai_outcome.error_message or "AI verification criteria were not met."
         submission_doc["verified_at"] = datetime.now(timezone.utc)
 
+    awarded_pts = _compute_awarded_points(
+        int(activity["points"]),
+        ai_outcome.score,
+        submission_doc["verification_status"],
+    )
     submission_doc["verification_checks"] = _build_verification_checks(
         gps_result=gps_result,
+        yolo_outcome=yolo_outcome,
         ai_outcome=ai_outcome,
         activity=activity,
         final_status=submission_doc["verification_status"],
+        awarded_points=awarded_pts,
     )
 
     res = db.submissions.insert_one(submission_doc)
     submission_oid = res.inserted_id
 
-    if submission_doc["verification_status"] == "Approved":
+    if submission_doc["verification_status"] == "Approved" and awarded_pts > 0:
         award_points_for_approved_submission(
             db,
             submission_oid=submission_oid,
             student_oid=student["_id"],
-            points=int(activity["points"]),
+            points=awarded_pts,
         )
+
+    # Release the student's exclusive 10m Before-to-After spot reservation once submission completes
+    release_student_lock(db, student_oid=student["_id"], target_status="completed")
 
     final_doc = db.submissions.find_one({"_id": submission_oid})
     return serialize_submission(db, final_doc)
@@ -489,6 +606,16 @@ def retry_submission_ai_verification(
         image_url=doc["after_image_url"],
     )
 
+    yolo_outcome, before_yolo_url, before_yolo_file_id, after_yolo_url, after_yolo_file_id = (
+        _run_yolo_and_store_annotations(
+            db,
+            student_id_str=str(student["_id"]),
+            before_bytes=before_bytes,
+            after_bytes=after_bytes,
+            activity=activity,
+        )
+    )
+
     gps_summary = (
         f"Before distance from campus: {gps_result.college_distance_before:.1f} m; "
         f"After distance from campus: {gps_result.college_distance_after:.1f} m; "
@@ -503,11 +630,18 @@ def retry_submission_ai_verification(
         description=doc["description"],
         college_name=college["college_name"],
         gps_summary=gps_summary,
+        yolo_summary=yolo_outcome.to_metadata_dict(),
     )
 
     updates: dict[str, Any] = {
         "gps_verification_status": "Passed",
         "gps_verification_reason": None,
+        "before_yolo_file_id": before_yolo_file_id,
+        "after_yolo_file_id": after_yolo_file_id,
+        "before_annotated_image_url": before_yolo_url,
+        "after_annotated_image_url": after_yolo_url,
+        "yolo_model": yolo_outcome.model_name,
+        "yolo_detection_result": yolo_outcome.to_metadata_dict(),
         "ai_model": ai_outcome.model,
         "ai_verification_result": ai_outcome.evaluation,
     }
@@ -531,22 +665,63 @@ def retry_submission_ai_verification(
         updates["rejection_reason"] = ai_outcome.error_message or "AI verification criteria were not met."
         updates["verified_at"] = datetime.now(timezone.utc)
 
+    awarded_pts = _compute_awarded_points(
+        int(activity["points"]),
+        ai_outcome.score,
+        updates["verification_status"],
+    )
     updates["verification_checks"] = _build_verification_checks(
         gps_result=gps_result,
+        yolo_outcome=yolo_outcome,
         ai_outcome=ai_outcome,
         activity=activity,
         final_status=updates["verification_status"],
+        awarded_points=awarded_pts,
     )
 
     db.submissions.update_one({"_id": oid, "points_credited": {"$ne": True}}, {"$set": updates})
 
-    if updates["verification_status"] == "Approved":
+    if updates["verification_status"] == "Approved" and awarded_pts > 0:
         award_points_for_approved_submission(
             db,
             submission_oid=oid,
             student_oid=student["_id"],
-            points=int(activity["points"]),
+            points=awarded_pts,
         )
 
     refreshed = db.submissions.find_one({"_id": oid})
     return serialize_submission(db, refreshed)
+
+
+def delete_college_submission(
+    db: Database,
+    *,
+    college: dict[str, Any],
+    submission_id: str,
+) -> dict[str, Any]:
+    """Allow a college administrator to remove a student's submission and revert any awarded points/media."""
+    oid = parse_object_id(submission_id, "submission ID")
+    doc = db.submissions.find_one({"_id": oid})
+    if not doc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Submission not found.")
+    if doc.get("college_id") != college["_id"]:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You cannot remove submissions belonging to another college.",
+        )
+
+    for key in ("before_file_id", "after_file_id", "before_yolo_file_id", "after_yolo_file_id"):
+        fid = doc.get(key)
+        if fid:
+            delete_media_file_from_db(db, str(fid))
+
+    revoked_pts, new_total, new_completed = revoke_points_for_deleted_submission(db, doc)
+    db.submissions.delete_one({"_id": oid})
+
+    return {
+        "deleted": True,
+        "submission_id": submission_id,
+        "points_revoked": revoked_pts,
+        "student_total_points": new_total,
+        "student_completed_activities": new_completed,
+    }

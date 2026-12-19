@@ -120,6 +120,14 @@ def serialize_submission(db: Database, doc: dict[str, Any]) -> SubmissionRespons
         after_image_url=_resolve_accessible_photo_url(
             doc, file_id_key="after_file_id", url_key="after_image_url", fallback_img=fallback_img
         ),
+        before_annotated_image_url=_resolve_accessible_photo_url(
+            doc, file_id_key="before_yolo_file_id", url_key="before_annotated_image_url", fallback_img=""
+        ) or None,
+        after_annotated_image_url=_resolve_accessible_photo_url(
+            doc, file_id_key="after_yolo_file_id", url_key="after_annotated_image_url", fallback_img=""
+        ) or None,
+        yolo_model=doc.get("yolo_model"),
+        yolo_detection_result=doc.get("yolo_detection_result"),
         before_latitude=float(doc.get("before_latitude") or 0.0),
         before_longitude=float(doc.get("before_longitude") or 0.0),
         before_accuracy=doc.get("before_accuracy"),

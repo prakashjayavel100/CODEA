@@ -13,6 +13,7 @@ from app.services.auth_service import serialize_college, serialize_student
 from app.services.badge_service import get_student_badges_overview
 from app.services.history_service import serialize_submission
 from app.services.leaderboard_service import get_leaderboard
+from app.services.streak_service import get_student_streak_summary
 from app.utils.security import get_current_college_admin, get_current_student
 
 router = APIRouter(tags=["Dashboard"])
@@ -41,7 +42,7 @@ def get_my_dashboard(
         college_id=college_oid,
         current_student=current_student,
         limit=3,
-        include_demo=True,
+        include_demo=False,
     )
 
     recent_docs = list(
@@ -60,6 +61,7 @@ def get_my_dashboard(
     )
 
     next_badge = badges_overview.next_badge
+    streak_summary = get_student_streak_summary(db, current_student)
     day_index = datetime.now(timezone.utc).timetuple().tm_yday % len(DAILY_MOTIVATIONS)
 
     return StudentDashboardResponse(
@@ -71,6 +73,9 @@ def get_my_dashboard(
             "badges_earned": student_data.badges_earned,
             "current_rank": student_data.rank,
             "pending_retry_submissions": int(pending_retry_count),
+            "current_streak": streak_summary["current_streak"],
+            "longest_streak": streak_summary["longest_streak"],
+            "total_qualifying_days": streak_summary["total_qualifying_days"],
         },
         progress={
             "current_level": badges_overview.current_level,
@@ -81,6 +86,7 @@ def get_my_dashboard(
         recent_activities=recent_activities,
         leaderboard_preview=leaderboard.entries[:3],
         daily_motivation=DAILY_MOTIVATIONS[day_index],
+        streak_summary=streak_summary,
     )
 
 
@@ -92,7 +98,9 @@ def get_college_dashboard(
     college_oid = college["_id"]
     college_data = serialize_college(college)
 
-    total_students = db.students.count_documents({"college_id": college_oid, "is_active": {"$ne": False}})
+    total_students = db.students.count_documents(
+        {"college_id": college_oid, "is_active": {"$ne": False}, "is_demo": {"$ne": True}}
+    )
     total_submissions = db.submissions.count_documents({"college_id": college_oid})
     approved_submissions = db.submissions.count_documents(
         {"college_id": college_oid, "verification_status": "Approved"}
@@ -110,14 +118,14 @@ def get_college_dashboard(
     points_agg = list(
         db.students.aggregate(
             [
-                {"$match": {"college_id": college_oid, "is_active": {"$ne": False}}},
+                {"$match": {"college_id": college_oid, "is_active": {"$ne": False}, "is_demo": {"$ne": True}}},
                 {"$group": {"_id": None, "total": {"$sum": "$total_points"}}},
             ]
         )
     )
     total_points = int(points_agg[0]["total"]) if points_agg else 0
 
-    top_board = get_leaderboard(db, college_id=college_oid, limit=10, include_demo=True)
+    top_board = get_leaderboard(db, college_id=college_oid, limit=10, include_demo=False)
     recent_docs = list(
         db.submissions.find({"college_id": college_oid}).sort("created_at", DESCENDING).limit(6)
     )

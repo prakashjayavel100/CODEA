@@ -3,14 +3,16 @@ from __future__ import annotations
 import logging
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
+from pymongo.errors import PyMongoError
 
 from app.config import get_settings
 from app.database.mongodb import mongo_manager
 from app.database.seed import seed_reference_data
-from app.routes import activities, auth, badges, colleges, dashboard, leaderboard, media, students, submissions
+from app.routes import activities, admin_monitoring, auth, badges, colleges, dashboard, invitations, leaderboard, location_locks, media, quiz, streaks, students, submissions
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -71,6 +73,24 @@ app.include_router(leaderboard.router)
 app.include_router(badges.router)
 app.include_router(dashboard.router)
 app.include_router(media.router)
+app.include_router(location_locks.router)
+app.include_router(quiz.router)
+app.include_router(invitations.router)
+app.include_router(streaks.router)
+app.include_router(admin_monitoring.router)
+
+
+@app.exception_handler(PyMongoError)
+async def pymongo_exception_handler(request: Request, exc: PyMongoError) -> JSONResponse:
+    mongo_manager.connected = False
+    mongo_manager.connection_error = f"MongoDB error: {exc}"
+    logger.error("MongoDB operation failed on %s: %s", request.url.path, exc)
+    return JSONResponse(
+        status_code=503,
+        content={
+            "detail": "Database connection failed or is blocked by socket/network permissions. Ensure the backend runs outside any network-restricted sandbox."
+        },
+    )
 
 
 @app.get("/health", tags=["System"])

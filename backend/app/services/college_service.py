@@ -136,6 +136,10 @@ def update_college_location(
         updates["max_gps_accuracy_meters"] = float(payload.max_gps_accuracy_meters)
     if payload.address is not None:
         updates["address"] = payload.address.strip()
+    if payload.city is not None:
+        updates["city"] = payload.city.strip()
+    if payload.state is not None:
+        updates["state"] = payload.state.strip()
 
     db.colleges.update_one({"_id": college["_id"]}, {"$set": updates})
     refreshed = db.colleges.find_one({"_id": college["_id"]})

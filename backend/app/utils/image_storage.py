@@ -180,6 +180,32 @@ def validate_and_store_image_in_db(
     return media_url, file_id_str, sha256_hex, raw_bytes, mime_type
 
 
+def store_generated_image_in_db(
+    db,
+    *,
+    image_bytes: bytes,
+    student_id: str,
+    slot: str,
+    mime_type: str = "image/jpeg",
+) -> Tuple[str, str]:
+    """Store a generated/annotated image (e.g., YOLO bounding-box output) in MongoDB GridFS."""
+    sha256_hex = hashlib.sha256(image_bytes).hexdigest()
+    ext = ".png" if mime_type == "image/png" else ".jpg"
+    file_id_str = _put_in_db(
+        db,
+        data=image_bytes,
+        filename=f"{slot}_{sha256_hex[:12]}{ext}",
+        content_type=mime_type,
+        metadata={
+            "student_id": student_id,
+            "slot": slot,
+            "sha256": sha256_hex,
+            "annotated": True,
+        },
+    )
+    return f"/api/media/{file_id_str}", file_id_str
+
+
 def read_image_bytes_from_db_or_disk(db, *, file_id: str | None, image_url: str) -> Tuple[bytes, str]:
     """Retrieve image bytes either from MongoDB GridFS or legacy local disk."""
     if file_id:

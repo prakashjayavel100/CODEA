@@ -56,7 +56,7 @@ export default function Badges() {
           Badges &amp; Points
         </h1>
         <p className="text-sm text-sage-muted mt-1">
-          Badges are unlocked automatically when your GPS &amp; AI verified eco-activities qualify.
+          Badges unlock automatically when your verified eco-activities and daily quizzes achieve streak and monthly milestones.
         </p>
       </div>
 
@@ -97,7 +97,7 @@ export default function Badges() {
             <img
               src={data.next_badge.image_url}
               alt={data.next_badge.badge_name}
-              className="h-16 w-16 rounded-full bg-white p-1 border border-sage-border shrink-0"
+              className="h-20 w-20 rounded-xl object-contain bg-white/90 p-1.5 border border-sage-border shrink-0"
             />
             <div className="flex-1 min-w-0">
               <p className="font-display font-bold text-ink">{data.next_badge.badge_name}</p>
@@ -119,8 +119,8 @@ export default function Badges() {
 
         {data.earned_badges.length === 0 ? (
           <div className="eco-card p-6 text-sm text-sage-muted">
-            Complete your first automatically approved activity to earn the{" "}
-            <strong className="text-ink">Green Beginner</strong> badge!
+            Complete all required daily tasks for 1 qualifying day to earn the{" "}
+            <strong className="text-ink">DAILY SPROUT</strong> badge!
           </div>
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
@@ -130,7 +130,7 @@ export default function Badges() {
                   <img
                     src={badge.image_url}
                     alt={badge.badge_name}
-                    className="h-16 w-16 rounded-full bg-white p-1 border border-forest/30 shrink-0"
+                    className="h-20 w-20 rounded-xl object-contain bg-white p-1.5 border border-forest/30 shrink-0"
                   />
                   <div>
                     <span className="inline-flex items-center gap-1 text-[11px] font-bold text-forest mb-1">
@@ -169,7 +169,7 @@ export default function Badges() {
                   <img
                     src={badge.image_url}
                     alt={badge.badge_name}
-                    className="h-16 w-16 rounded-full bg-sage/50 p-1 border border-sage-border grayscale opacity-70 shrink-0"
+                    className="h-20 w-20 rounded-xl object-contain bg-white p-1.5 border border-sage-border shrink-0"
                   />
                   <div>
                     <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-sage-muted mb-1">

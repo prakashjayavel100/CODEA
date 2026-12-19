@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from typing import Any, List, Optional
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
+from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, UploadFile, status
 from pymongo.database import Database
 
 from app.config import get_settings
@@ -33,6 +34,7 @@ from app.services.college_service import (
     update_student_for_college,
 )
 from app.services.history_service import list_student_submissions
+from app.utils.image_storage import delete_media_file_from_db, validate_and_store_image_in_db
 from app.utils.security import get_current_college_admin
 
 router = APIRouter(tags=["Colleges & Student Management"])
@@ -86,6 +88,35 @@ def put_my_college(
     db: Database = Depends(get_db),
 ) -> CollegePublicResponse:
     return update_college_profile(db, college, payload)
+
+
+@router.post("/api/colleges/me/avatar", response_model=CollegePublicResponse)
+def upload_college_admin_avatar(
+    avatar: UploadFile = File(...),
+    college: dict[str, Any] = Depends(get_current_college_admin),
+    db: Database = Depends(get_db),
+) -> CollegePublicResponse:
+    media_url, file_id, _, _, _ = validate_and_store_image_in_db(
+        db,
+        avatar,
+        student_id=str(college["_id"]),
+        slot="college_admin_avatar",
+    )
+    old_file_id = college.get("avatar_file_id")
+    db.colleges.update_one(
+        {"_id": college["_id"]},
+        {
+            "$set": {
+                "avatar_url": media_url,
+                "avatar_file_id": file_id,
+                "updated_at": datetime.now(timezone.utc),
+            }
+        },
+    )
+    if old_file_id and old_file_id != file_id:
+        delete_media_file_from_db(db, old_file_id)
+    refreshed = db.colleges.find_one({"_id": college["_id"]})
+    return serialize_college(refreshed)
 
 
 @router.get("/api/colleges/me/location", response_model=CollegeLocationResponse)

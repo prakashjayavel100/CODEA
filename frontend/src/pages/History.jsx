@@ -1,13 +1,24 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import { AlertCircle, Calendar, History as HistoryIcon, MapPin, RefreshCw, X } from "lucide-react";
+import {
+  AlertCircle,
+  Award,
+  BookOpen,
+  Calendar,
+  CheckCircle2,
+  History as HistoryIcon,
+  MapPin,
+  RefreshCw,
+  X,
+  XCircle,
+} from "lucide-react";
 import LoadingSpinner from "../components/common/LoadingSpinner";
 import StatusBadge from "../components/common/StatusBadge";
 import SubmissionPhoto from "../components/common/SubmissionPhoto";
 import VerificationBreakdown from "../components/common/VerificationBreakdown";
 import CollegeMap from "../components/maps/CollegeMap";
 import { useAuth } from "../context/AuthContext";
-import { extractErrorMessage, studentApi } from "../services/api";
+import { extractErrorMessage, studentApi, studentQuizApi } from "../services/api";
 import { formatCoords } from "../utils/geo";
 
 const FILTERS = [
@@ -16,13 +27,16 @@ const FILTERS = [
   { label: "Rejected", value: "Rejected" },
   { label: "Failed Verification", value: "Failed Verification" },
   { label: "Pending Retry", value: "Pending Retry" },
+  { label: "Quizzes", value: "Quizzes" },
 ];
 
 export default function History() {
-  const { refreshProfile } = useAuth();
+  const { student, refreshProfile } = useAuth();
   const [items, setItems] = useState([]);
+  const [quizAttempts, setQuizAttempts] = useState([]);
   const [filter, setFilter] = useState("All");
   const [selected, setSelected] = useState(null);
+  const [selectedQuiz, setSelectedQuiz] = useState(null);
   const [loading, setLoading] = useState(true);
   const [retryingId, setRetryingId] = useState(null);
   const [error, setError] = useState("");
@@ -31,10 +45,15 @@ export default function History() {
     setLoading(true);
     setError("");
     try {
-      const res = await studentApi.listMySubmissions(activeFilter);
-      setItems(res);
+      const apiFilter = activeFilter === "Quizzes" ? "All" : activeFilter;
+      const [subsRes, quizRes] = await Promise.all([
+        studentApi.listMySubmissions(apiFilter),
+        studentQuizApi.listAttempts().catch(() => []),
+      ]);
+      setItems(activeFilter === "Quizzes" ? [] : subsRes || []);
+      setQuizAttempts(quizRes || []);
     } catch (err) {
-      setError(extractErrorMessage(err, "Could not load your activity history."));
+      setError(extractErrorMessage(err, "Could not load your history."));
     } finally {
       setLoading(false);
     }
@@ -43,6 +62,13 @@ export default function History() {
   useEffect(() => {
     loadHistory(filter);
   }, [filter]);
+
+  const quizPointsTotal = useMemo(
+    () => quizAttempts.reduce((sum, q) => sum + (Number(q.earned_points) || 0), 0),
+    [quizAttempts]
+  );
+  const totalPoints = Number(student?.total_points || 0);
+  const activityPointsTotal = Math.max(0, totalPoints - quizPointsTotal);
 
   const handleRetry = async (submissionId) => {
     setRetryingId(submissionId);
@@ -70,10 +96,10 @@ export default function History() {
             Verification Archive
           </span>
           <h1 className="font-display text-2xl sm:text-3xl font-bold text-ink mt-1">
-            My Activity History
+            My Activity &amp; Quiz History
           </h1>
           <p className="text-sm text-sage-muted mt-1">
-            Inspect your Before &amp; After GPS photographs, campus distance checks, AI score breakdown, and exact pass/fail reasons.
+            Inspect your GPS-verified environmental activities, completed daily quizzes, and points earned across both.
           </p>
         </div>
 
@@ -90,6 +116,26 @@ export default function History() {
           <Link to="/submit" className="eco-btn-primary">
             Submit New Activity
           </Link>
+        </div>
+      </div>
+
+      {/* Points Breakdown Summary */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
+        <div className="eco-card p-4">
+          <p className="text-[11px] font-semibold text-sage-muted uppercase tracking-wide">Total Points</p>
+          <p className="text-2xl font-extrabold text-forest mt-1">{totalPoints} pts</p>
+        </div>
+        <div className="eco-card p-4">
+          <p className="text-[11px] font-semibold text-sage-muted uppercase tracking-wide">Eco-Activity Points</p>
+          <p className="text-2xl font-extrabold text-ink mt-1">{activityPointsTotal} pts</p>
+        </div>
+        <div className="eco-card p-4 bg-sage/35 border-forest/25">
+          <p className="text-[11px] font-semibold text-forest uppercase tracking-wide">Quiz Points</p>
+          <p className="text-2xl font-extrabold text-forest mt-1">{quizPointsTotal} pts</p>
+        </div>
+        <div className="eco-card p-4">
+          <p className="text-[11px] font-semibold text-sage-muted uppercase tracking-wide">Quizzes Completed</p>
+          <p className="text-2xl font-extrabold text-ink mt-1">{quizAttempts.length}</p>
         </div>
       </div>
 
@@ -118,23 +164,35 @@ export default function History() {
       )}
 
       {loading ? (
-        <LoadingSpinner label="Loading your submissions..." />
-      ) : items.length === 0 ? (
-        <div className="eco-card p-10 text-center">
-          <HistoryIcon className="h-10 w-10 text-leaf mx-auto mb-3" />
-          <h2 className="font-display text-lg font-bold text-ink">No submissions found</h2>
-          <p className="text-sm text-sage-muted mt-1 mb-5">
-            {filter === "All"
-              ? "You haven't submitted any GPS-verified environmental activities yet."
-              : `No submissions match "${filter}".`}
-          </p>
-          <Link to="/submit" className="eco-btn-primary text-xs">
-            Launch GPS Camera
-          </Link>
-        </div>
+        <LoadingSpinner label="Loading your history..." />
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-          {items.map((item) => {
+        <div className="space-y-8">
+          {filter !== "Quizzes" && (
+            <div className="space-y-4">
+              <div className="flex items-center justify-between">
+                <h2 className="font-display text-lg font-bold text-ink">
+                  Eco-Activity Submissions ({items.length})
+                </h2>
+              </div>
+
+              {items.length === 0 ? (
+                <div className="eco-card p-8 text-center">
+                  <HistoryIcon className="h-9 w-9 text-leaf mx-auto mb-2.5" />
+                  <h3 className="font-display text-base font-bold text-ink">
+                    No activity submissions found
+                  </h3>
+                  <p className="text-sm text-sage-muted mt-1 mb-4">
+                    {filter === "All"
+                      ? "You haven't submitted any GPS-verified environmental activities yet."
+                      : `No submissions match "${filter}".`}
+                  </p>
+                  <Link to="/submit" className="eco-btn-primary text-xs">
+                    Launch GPS Camera
+                  </Link>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                  {items.map((item) => {
             const summaryReason =
               item.ai_verification_result?.reason ||
               item.rejection_reason ||
@@ -236,6 +294,91 @@ export default function History() {
               </div>
             );
           })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {(filter === "All" || filter === "Quizzes") && (
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <BookOpen className="h-5 w-5 text-forest" />
+                  <h2 className="font-display text-lg font-bold text-ink">
+                    Quiz History &amp; Points ({quizAttempts.length})
+                  </h2>
+                </div>
+                <div className="flex items-center gap-3">
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-sage px-3 py-1 text-xs font-bold text-forest">
+                    <Award className="h-3.5 w-3.5" />
+                    +{quizPointsTotal} Quiz pts earned
+                  </span>
+                  <Link to="/quiz" className="text-xs font-semibold text-forest hover:underline">
+                    Take Quiz &rarr;
+                  </Link>
+                </div>
+              </div>
+
+              {quizAttempts.length === 0 ? (
+                <div className="eco-card p-8 text-center">
+                  <BookOpen className="h-9 w-9 text-leaf mx-auto mb-2.5" />
+                  <h3 className="font-display text-base font-bold text-ink">
+                    No quiz attempts yet
+                  </h3>
+                  <p className="text-sm text-sage-muted mt-1 mb-4">
+                    Complete environmental topic quizzes to earn extra green points.
+                  </p>
+                  <Link to="/quiz" className="eco-btn-primary text-xs">
+                    Go to Daily Quiz
+                  </Link>
+                </div>
+              ) : (
+                <div className="eco-card overflow-hidden">
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-sm">
+                      <thead className="bg-cream/80 text-xs text-sage-muted border-b border-sage-border">
+                        <tr>
+                          <th className="py-3 px-4 font-semibold">Topic</th>
+                          <th className="py-3 px-4 font-semibold">Score</th>
+                          <th className="py-3 px-4 font-semibold">Points Earned</th>
+                          <th className="py-3 px-4 font-semibold">Submitted</th>
+                          <th className="py-3 px-4 font-semibold text-right">Details</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-sage-border/60">
+                        {quizAttempts.map((q) => (
+                          <tr key={q.attempt_id} className="hover:bg-cream/50">
+                            <td className="py-3 px-4">
+                              <span className="font-bold text-forest mr-2">Day {q.day_number}</span>
+                              <span className="font-medium text-ink">{q.topic}</span>
+                            </td>
+                            <td className="py-3 px-4 font-semibold text-ink">
+                              {q.score}/{q.total_questions} ({q.accuracy_percent}%)
+                            </td>
+                            <td className="py-3 px-4 font-bold text-forest">
+                              +{q.earned_points} pts
+                            </td>
+                            <td className="py-3 px-4 text-xs text-sage-muted">
+                              {q.submitted_at ? new Date(q.submitted_at).toLocaleString() : "—"}
+                            </td>
+                            <td className="py-3 px-4 text-right">
+                              <button
+                                type="button"
+                                onClick={() => setSelectedQuiz(q)}
+                                className="eco-btn-secondary text-xs py-1.5 px-3"
+                              >
+                                View Answers
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
 
@@ -276,7 +419,9 @@ export default function History() {
                 <SubmissionPhoto
                   src={selected.before_image_url}
                   alt="Before capture"
-                  className="h-52 w-full rounded-xl object-cover border border-sage-border"
+                  fit="contain"
+                  zoomable={true}
+                  className="h-64 w-full rounded-xl border border-sage-border bg-ink/5"
                 />
                 <p className="text-[11px] font-mono text-sage-muted">
                   GPS: {formatCoords(selected.before_latitude, selected.before_longitude)} · Campus Dist:{" "}
@@ -288,7 +433,9 @@ export default function History() {
                 <SubmissionPhoto
                   src={selected.after_image_url}
                   alt="After capture"
-                  className="h-52 w-full rounded-xl object-cover border border-sage-border"
+                  fit="contain"
+                  zoomable={true}
+                  className="h-64 w-full rounded-xl border border-sage-border bg-ink/5"
                 />
                 <p className="text-[11px] font-mono text-sage-muted">
                   GPS: {formatCoords(selected.after_latitude, selected.after_longitude)} · Campus Dist:{" "}
@@ -324,6 +471,97 @@ export default function History() {
             )}
 
             <VerificationBreakdown submission={selected} />
+          </div>
+        </div>
+      )}
+
+      {selectedQuiz && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-ink/45 p-4 backdrop-blur-[2px]"
+          onClick={() => setSelectedQuiz(null)}
+        >
+          <div
+            className="bg-white rounded-2xl border border-sage-border shadow-soft max-w-3xl w-full max-h-[90vh] overflow-y-auto p-6 space-y-5"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3 border-b border-sage-border pb-4">
+              <div>
+                <span className="inline-block rounded-full bg-sage px-3 py-0.5 text-xs font-bold text-forest mb-1.5">
+                  Day {selectedQuiz.day_number} Quiz · PDF v{selectedQuiz.document_version}
+                </span>
+                <h2 className="font-display text-xl font-bold text-ink">{selectedQuiz.topic}</h2>
+                <p className="text-xs text-sage-muted mt-0.5">
+                  Submitted{" "}
+                  {selectedQuiz.submitted_at
+                    ? new Date(selectedQuiz.submitted_at).toLocaleString()
+                    : "—"}
+                </p>
+              </div>
+              <div className="flex items-center gap-3">
+                <div className="text-right">
+                  <p className="text-xs font-bold text-ink">
+                    {selectedQuiz.score}/{selectedQuiz.total_questions} ({selectedQuiz.accuracy_percent}%)
+                  </p>
+                  <p className="text-sm font-extrabold text-forest">+{selectedQuiz.earned_points} pts</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSelectedQuiz(null)}
+                  className="rounded-lg p-1.5 text-sage-muted hover:bg-sage"
+                  aria-label="Close quiz details"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
+            </div>
+
+            <div className="space-y-3">
+              {(selectedQuiz.results || []).map((item, idx) => (
+                <div
+                  key={item.question_id}
+                  className={`rounded-xl border p-4 space-y-2 ${
+                    item.is_correct ? "border-forest/30 bg-sage/25" : "border-red-200 bg-red-50/40"
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <p className="text-sm font-bold text-ink">
+                      Q{idx + 1}. {item.question}
+                    </p>
+                    {item.is_correct ? (
+                      <span className="inline-flex items-center gap-1 text-xs font-bold text-forest shrink-0">
+                        <CheckCircle2 className="h-4 w-4" /> Correct
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 text-xs font-bold text-red-700 shrink-0">
+                        <XCircle className="h-4 w-4" /> Incorrect
+                      </span>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                    {item.options.map((opt) => {
+                      const isCor = opt === item.correct_answer;
+                      const isSel = opt === item.selected_answer;
+                      let cls = "bg-white border-sage-border text-ink/80";
+                      if (isCor) cls = "bg-sage/60 border-forest text-forest font-semibold";
+                      else if (isSel && !isCor)
+                        cls = "bg-red-100 border-red-300 text-red-800 font-semibold";
+                      return (
+                        <div key={opt} className={`px-3 py-2 rounded-lg border ${cls}`}>
+                          {opt}
+                          {isCor && " (Correct)"}
+                          {isSel && !isCor && " (Your Choice)"}
+                        </div>
+                      );
+                    })}
+                  </div>
+                  {item.explanation && (
+                    <p className="text-xs text-ink/75 bg-white rounded-lg px-3 py-2 border border-sage-border">
+                      {item.explanation}
+                    </p>
+                  )}
+                </div>
+              ))}
+            </div>
           </div>
         </div>
       )}

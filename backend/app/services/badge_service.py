@@ -47,8 +47,13 @@ def _count_approved_tree_activities(db: Database, student_oid: ObjectId) -> int:
     )
 
 
-def sync_student_badges(db: Database, student_oid: ObjectId) -> List[str]:
-    """Evaluate all badge criteria against verified totals and award each earned badge once."""
+def sync_student_badges(
+    db: Database,
+    student_oid: ObjectId,
+    *,
+    revoke_unearned: bool = False,
+) -> List[str]:
+    """Evaluate all badge criteria against verified totals and award (or reconcile) earned badges."""
     student = db.students.find_one({"_id": student_oid})
     if not student:
         return []
@@ -56,6 +61,10 @@ def sync_student_badges(db: Database, student_oid: ObjectId) -> List[str]:
     total_points = int(student.get("total_points", 0))
     completed_activities = int(student.get("completed_activities", 0))
     tree_count = _count_approved_tree_activities(db, student_oid)
+    current_streak = int(student.get("current_streak", 0))
+    longest_streak = int(student.get("longest_streak", 0))
+    total_qualifying_days = int(student.get("total_qualifying_days", 0))
+    qualifying_months = list(student.get("qualifying_months") or [])
 
     newly_awarded: List[str] = []
     now = datetime.now(timezone.utc)
@@ -65,8 +74,18 @@ def sync_student_badges(db: Database, student_oid: ObjectId) -> List[str]:
         points_req = badge.get("points_requirement")
         act_req = badge.get("activity_requirement")
         cat_req = badge.get("category_requirement")
+        streak_req = badge.get("streak_requirement")
+        monthly_req = bool(badge.get("monthly_requirement", False))
 
-        if points_req is not None and total_points >= int(points_req):
+        if monthly_req:
+            earned = len(qualifying_months) > 0
+        elif streak_req is not None:
+            req_days = int(streak_req)
+            if req_days == 1:
+                earned = max(total_qualifying_days, longest_streak, current_streak) >= 1
+            else:
+                earned = max(longest_streak, current_streak) >= req_days
+        elif points_req is not None and total_points >= int(points_req):
             earned = True
         elif act_req is not None:
             if cat_req == "tree":
@@ -75,6 +94,8 @@ def sync_student_badges(db: Database, student_oid: ObjectId) -> List[str]:
                 earned = completed_activities >= int(act_req)
 
         if not earned:
+            if revoke_unearned:
+                db.student_badges.delete_many({"student_id": student_oid, "badge_id": badge["_id"]})
             continue
 
         try:
@@ -84,6 +105,10 @@ def sync_student_badges(db: Database, student_oid: ObjectId) -> List[str]:
                     "$setOnInsert": {
                         "student_id": student_oid,
                         "badge_id": badge["_id"],
+                        "badge_name": badge["badge_name"],
+                        "achievement_type": badge.get("achievement_type") or badge.get("slug"),
+                        "qualifying_streak": longest_streak if (streak_req is not None or monthly_req) else None,
+                        "qualifying_months": qualifying_months if monthly_req else None,
                         "awarded_at": now,
                     }
                 },
@@ -103,6 +128,9 @@ def get_student_badges_overview(db: Database, student: dict[str, Any]) -> Badges
     total_points = int(student.get("total_points", 0))
     completed_activities = int(student.get("completed_activities", 0))
     tree_count = _count_approved_tree_activities(db, student_oid)
+    current_streak = int(student.get("current_streak", 0))
+    total_qualifying_days = int(student.get("total_qualifying_days", 0))
+    qualifying_months = list(student.get("qualifying_months") or [])
 
     awarded_map = {
         row["badge_id"]: row["awarded_at"]
@@ -112,17 +140,28 @@ def get_student_badges_overview(db: Database, student: dict[str, Any]) -> Badges
     earned_badges: List[BadgeResponse] = []
     locked_badges: List[BadgeResponse] = []
 
-    for badge in db.badges.find().sort([("points_requirement", ASCENDING), ("activity_requirement", ASCENDING)]):
+    for badge in db.badges.find().sort([("display_order", ASCENDING), ("points_requirement", ASCENDING), ("activity_requirement", ASCENDING)]):
         awarded_at = awarded_map.get(badge["_id"])
         is_earned = awarded_at is not None
 
         points_req = badge.get("points_requirement")
         act_req = badge.get("activity_requirement")
         cat_req = badge.get("category_requirement")
+        streak_req = badge.get("streak_requirement")
+        monthly_req = bool(badge.get("monthly_requirement", False))
 
         if is_earned:
             progress_pct = 100
             progress_label = "Completed"
+        elif monthly_req:
+            progress_pct = 100 if len(qualifying_months) > 0 else min(95, int((current_streak / 30) * 100))
+            progress_label = "Full calendar month" if len(qualifying_months) == 0 else "Completed"
+        elif streak_req is not None:
+            req_days = max(1, int(streak_req))
+            cur_val = total_qualifying_days if req_days == 1 else current_streak
+            progress_pct = min(100, int((cur_val / req_days) * 100))
+            unit = "day" if req_days == 1 else "consecutive days"
+            progress_label = f"{min(cur_val, req_days)} / {req_days} {unit}"
         elif points_req is not None:
             req_val = max(1, int(points_req))
             progress_pct = min(100, int((total_points / req_val) * 100))
@@ -145,6 +184,9 @@ def get_student_badges_overview(db: Database, student: dict[str, Any]) -> Badges
             points_requirement=points_req,
             activity_requirement=act_req,
             category_requirement=cat_req,
+            streak_requirement=streak_req,
+            monthly_requirement=monthly_req,
+            achievement_type=badge.get("achievement_type"),
             image_url=badge["image_url"],
             earned=is_earned,
             awarded_at=awarded_at,

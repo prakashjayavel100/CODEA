@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { AlertCircle, BarChart3, ClipboardList, Eye, MapPin, X } from "lucide-react";
+import { AlertCircle, BarChart3, CheckCircle2, ClipboardList, Eye, MapPin, Trash2, X } from "lucide-react";
 import LoadingSpinner from "../components/common/LoadingSpinner";
 import StatusBadge from "../components/common/StatusBadge";
 import SubmissionPhoto from "../components/common/SubmissionPhoto";
@@ -12,33 +12,66 @@ const STATUS_FILTERS = ["All", "Approved", "Rejected", "Failed Verification", "P
 
 export default function CollegeSubmissions({ mode = "activities" }) {
   const [submissions, setSubmissions] = useState([]);
+  const [studentsList, setStudentsList] = useState([]);
+  const [studentFilter, setStudentFilter] = useState("All");
   const [statusFilter, setStatusFilter] = useState("All");
   const [sortBy, setSortBy] = useState("highest_points");
   const [selected, setSelected] = useState(null);
+  const [deletingId, setDeletingId] = useState(null);
+  const [notice, setNotice] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
   useEffect(() => {
-    let active = true;
-    async function load() {
-      setLoading(true);
-      setError("");
-      try {
-        const params = { sort_by: sortBy };
-        if (statusFilter !== "All") params.status = statusFilter;
-        const res = await collegeApi.listSubmissions(params);
-        if (active) setSubmissions(res);
-      } catch (err) {
-        if (active) setError(extractErrorMessage(err, "Could not load college submissions."));
-      } finally {
-        if (active) setLoading(false);
-      }
+    collegeApi.listStudents({ include_inactive: true }).then(setStudentsList).catch(() => {});
+  }, []);
+
+  const loadSubmissions = async () => {
+    setLoading(true);
+    setError("");
+    try {
+      const params = { sort_by: sortBy };
+      if (statusFilter !== "All") params.status = statusFilter;
+      if (studentFilter !== "All") params.student_id = studentFilter;
+      const res = await collegeApi.listSubmissions(params);
+      setSubmissions(res);
+    } catch (err) {
+      setError(extractErrorMessage(err, "Could not load college submissions."));
+    } finally {
+      setLoading(false);
     }
-    load();
-    return () => {
-      active = false;
-    };
-  }, [statusFilter, sortBy]);
+  };
+
+  useEffect(() => {
+    loadSubmissions();
+  }, [statusFilter, sortBy, studentFilter]);
+
+  const handleRemoveSubmission = async (sub) => {
+    const ptsNote =
+      sub.points_awarded > 0
+        ? ` This will also deduct ${sub.points_awarded} pts from ${sub.student_name}.`
+        : "";
+    if (!window.confirm(`Remove ${sub.student_name}'s "${sub.activity_name}" submission?${ptsNote}`)) {
+      return;
+    }
+    setDeletingId(sub.id);
+    setError("");
+    setNotice("");
+    try {
+      const res = await collegeApi.deleteSubmission(sub.id);
+      if (selected?.id === sub.id) setSelected(null);
+      setNotice(
+        `Removed "${sub.activity_name}" for ${sub.student_name}${
+          res.points_revoked > 0 ? ` (-${res.points_revoked} pts deducted)` : ""
+        }.`
+      );
+      await loadSubmissions();
+    } catch (err) {
+      setError(extractErrorMessage(err, "Could not remove activity."));
+    } finally {
+      setDeletingId(null);
+    }
+  };
 
   const approvedCount = submissions.filter((s) => s.verification_status === "Approved").length;
   const avgScoreItems = submissions.filter(
@@ -107,7 +140,21 @@ export default function CollegeSubmissions({ mode = "activities" }) {
           ))}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            aria-label="Filter by student"
+            value={studentFilter}
+            onChange={(e) => setStudentFilter(e.target.value)}
+            className="eco-input py-1.5 px-3 text-xs w-auto max-w-[200px]"
+          >
+            <option value="All">All Students</option>
+            {studentsList.map((st) => (
+              <option key={st.id} value={st.id}>
+                {st.full_name} ({st.student_id})
+              </option>
+            ))}
+          </select>
+
           <label htmlFor="college-sub-sort" className="text-xs font-semibold text-sage-muted">
             Order by:
           </label>
@@ -124,6 +171,13 @@ export default function CollegeSubmissions({ mode = "activities" }) {
         </div>
       </div>
 
+      {notice && (
+        <div className="eco-card p-4 flex items-start gap-2.5 text-forest border-emerald-200 bg-emerald-50 text-sm">
+          <CheckCircle2 className="h-5 w-5 shrink-0 mt-0.5" />
+          <span>{notice}</span>
+        </div>
+      )}
+
       {error && (
         <div className="eco-card p-4 flex items-start gap-2.5 text-red-700 border-red-200 bg-red-50 text-sm">
           <AlertCircle className="h-5 w-5 shrink-0 mt-0.5" />
@@ -139,9 +193,9 @@ export default function CollegeSubmissions({ mode = "activities" }) {
         </div>
       ) : (
         <div className="eco-card overflow-hidden">
-          <div className="overflow-x-auto">
+          <div className="max-h-[440px] overflow-y-auto overflow-x-auto">
             <table className="w-full text-left border-collapse text-sm">
-              <thead>
+              <thead className="sticky top-0 z-10 bg-sage/95 backdrop-blur-sm">
                 <tr className="border-b border-sage-border bg-sage/40 text-xs font-bold uppercase tracking-wide text-sage-muted">
                   <th className="py-3.5 px-4">Student</th>
                   <th className="py-3.5 px-4">Activity</th>
@@ -150,7 +204,7 @@ export default function CollegeSubmissions({ mode = "activities" }) {
                   <th className="py-3.5 px-4">AI Score</th>
                   <th className="py-3.5 px-4">Status</th>
                   <th className="py-3.5 px-4 text-right">Points</th>
-                  <th className="py-3.5 px-4 text-right">Inspect</th>
+                  <th className="py-3.5 px-4 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-sage-border">
@@ -200,14 +254,25 @@ export default function CollegeSubmissions({ mode = "activities" }) {
                       +{sub.points_awarded}
                     </td>
                     <td className="py-3.5 px-4 text-right">
-                      <button
-                        type="button"
-                        onClick={() => setSelected(sub)}
-                        className="rounded-lg p-1.5 text-forest hover:bg-sage"
-                        title="View verification details"
-                      >
-                        <Eye className="h-4 w-4" />
-                      </button>
+                      <div className="inline-flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => setSelected(sub)}
+                          className="rounded-lg p-1.5 text-forest hover:bg-sage"
+                          title="View verification details"
+                        >
+                          <Eye className="h-4 w-4" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={deletingId === sub.id}
+                          onClick={() => handleRemoveSubmission(sub)}
+                          className="rounded-lg p-1.5 text-red-700 hover:bg-red-50 disabled:opacity-50"
+                          title="Remove student activity"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -239,6 +304,15 @@ export default function CollegeSubmissions({ mode = "activities" }) {
                 <StatusBadge status={selected.verification_status} />
                 <button
                   type="button"
+                  disabled={deletingId === selected.id}
+                  onClick={() => handleRemoveSubmission(selected)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-2.5 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-100"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  Remove Activity
+                </button>
+                <button
+                  type="button"
                   onClick={() => setSelected(null)}
                   className="rounded-lg p-1.5 text-sage-muted hover:bg-sage"
                 >
@@ -253,7 +327,9 @@ export default function CollegeSubmissions({ mode = "activities" }) {
                 <SubmissionPhoto
                   src={selected.before_image_url}
                   alt="Before capture"
-                  className="h-48 w-full rounded-xl object-cover border border-sage-border"
+                  fit="contain"
+                  zoomable={true}
+                  className="h-64 w-full rounded-xl border border-sage-border bg-ink/5"
                 />
                 <p className="text-[11px] font-mono text-sage-muted">
                   GPS: {formatCoords(selected.before_latitude, selected.before_longitude)} · Dist:{" "}
@@ -265,7 +341,9 @@ export default function CollegeSubmissions({ mode = "activities" }) {
                 <SubmissionPhoto
                   src={selected.after_image_url}
                   alt="After capture"
-                  className="h-48 w-full rounded-xl object-cover border border-sage-border"
+                  fit="contain"
+                  zoomable={true}
+                  className="h-64 w-full rounded-xl border border-sage-border bg-ink/5"
                 />
                 <p className="text-[11px] font-mono text-sage-muted">
                   GPS: {formatCoords(selected.after_latitude, selected.after_longitude)} · Dist:{" "}

@@ -18,6 +18,7 @@ export default function CollegeMap({
   radiusMeters = 300,
   beforePoint = null,
   afterPoint = null,
+  frozenSpots = [],
   selectable = false,
   onSelectLocation = null,
   heightClass = "h-72",
@@ -29,12 +30,19 @@ export default function CollegeMap({
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
 
-    const initialLat = Number(collegeLat) || 12.9716;
-    const initialLng = Number(collegeLng) || 77.5946;
+    const initialLat = Number(collegeLat);
+    const initialLng = Number(collegeLng);
+    const hasValidCenter =
+      collegeLat != null &&
+      collegeLng != null &&
+      collegeLat !== "" &&
+      collegeLng !== "" &&
+      !Number.isNaN(initialLat) &&
+      !Number.isNaN(initialLng);
 
     const map = L.map(containerRef.current, {
-      center: [initialLat, initialLng],
-      zoom: 16,
+      center: hasValidCenter ? [initialLat, initialLng] : [20.5937, 78.9629],
+      zoom: hasValidCenter ? 16 : 5,
       scrollWheelZoom: false,
     });
 
@@ -106,6 +114,16 @@ export default function CollegeMap({
       const bLat = Number(beforePoint.latitude);
       const bLng = Number(beforePoint.longitude);
       boundsPoints.push([bLat, bLng]);
+      L.circle([bLat, bLng], {
+        radius: 10,
+        color: "#D97706",
+        fillColor: "#F59E0B",
+        fillOpacity: 0.22,
+        weight: 2,
+        dashArray: "4, 4",
+      })
+        .bindPopup("<strong>Your 10m Frozen Activity Spot</strong>")
+        .addTo(group);
       L.marker([bLat, bLng], { icon: makePinIcon("#D97706", "B") })
         .bindPopup(
           `<strong>Before Activity</strong><br/>${bLat.toFixed(5)}, ${bLng.toFixed(5)}${
@@ -113,6 +131,24 @@ export default function CollegeMap({
           }`
         )
         .addTo(group);
+    }
+
+    if (Array.isArray(frozenSpots) && frozenSpots.length > 0) {
+      frozenSpots.forEach((spot) => {
+        if (spot?.latitude == null || spot?.longitude == null) return;
+        const sLat = Number(spot.latitude);
+        const sLng = Number(spot.longitude);
+        const mins = Math.floor((spot.remaining_seconds || 0) / 60);
+        L.circle([sLat, sLng], {
+          radius: Number(spot.radius_meters) || 10,
+          color: "#DC2626",
+          fillColor: "#EF4444",
+          fillOpacity: 0.22,
+          weight: 2,
+        })
+          .bindPopup(`<strong>Frozen 10m Spot (Other Student)</strong><br/>${mins} min remaining`)
+          .addTo(group);
+      });
     }
 
     if (afterPoint?.latitude != null && afterPoint?.longitude != null) {
@@ -128,12 +164,13 @@ export default function CollegeMap({
         .addTo(group);
     }
 
+    map.invalidateSize();
     if (boundsPoints.length > 1) {
       map.fitBounds(boundsPoints, { padding: [36, 36], maxZoom: 17 });
     } else {
       map.setView([lat, lng], 16);
     }
-  }, [collegeLat, collegeLng, collegeName, radiusMeters, beforePoint, afterPoint]);
+  }, [collegeLat, collegeLng, collegeName, radiusMeters, beforePoint, afterPoint, frozenSpots]);
 
   return (
     <div className="space-y-2">
@@ -156,6 +193,12 @@ export default function CollegeMap({
           <span className="inline-flex items-center gap-1.5">
             <span className="h-3 w-3 rounded-full bg-[#0284C7] inline-block" />
             After Capture
+          </span>
+        )}
+        {Array.isArray(frozenSpots) && frozenSpots.length > 0 && (
+          <span className="inline-flex items-center gap-1.5">
+            <span className="h-3 w-3 rounded-full bg-[#DC2626] inline-block" />
+            Frozen 10m Spot (In Use)
           </span>
         )}
       </div>

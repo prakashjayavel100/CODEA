@@ -178,57 +178,74 @@ DEFAULT_ACTIVITIES = [
 ]
 
 
-DEFAULT_BADGES = [
+LEGACY_BADGE_SLUGS = [
+    "green-beginner",
+    "nature-explorer",
+    "tree-guardian",
+    "eco-champion",
+    "planet-protector",
+]
+
+STREAK_BADGES = [
     {
-        "slug": "green-beginner",
-        "badge_name": "Green Beginner",
-        "description": "Complete your first verified environmental activity.",
+        "slug": "daily-sprout",
+        "badge_name": "DAILY SPROUT",
+        "description": "Complete all required eco-activities and daily quiz tasks for 1 qualifying day.",
         "points_requirement": None,
-        "activity_requirement": 1,
-        "category_requirement": None,
-        "image_url": "/images/badges/green-beginner.svg",
-    },
-    {
-        "slug": "nature-explorer",
-        "badge_name": "Nature Explorer",
-        "description": "Complete 3 approved environmental activities.",
-        "points_requirement": None,
-        "activity_requirement": 3,
-        "category_requirement": None,
-        "image_url": "/images/badges/nature-explorer.svg",
-    },
-    {
-        "slug": "tree-guardian",
-        "badge_name": "Tree Guardian",
-        "description": "Complete 5 approved tree-related activities (Tree Plantation or Plant Care).",
-        "points_requirement": None,
-        "activity_requirement": 5,
-        "category_requirement": "tree",
-        "image_url": "/images/badges/tree-guardian.svg",
-    },
-    {
-        "slug": "eco-champion",
-        "badge_name": "Eco Champion",
-        "description": "Earn 500 total approved eco points.",
-        "points_requirement": 500,
         "activity_requirement": None,
-        "category_requirement": None,
-        "image_url": "/images/badges/eco-champion.svg",
+        "category_requirement": "streak",
+        "streak_requirement": 1,
+        "monthly_requirement": False,
+        "achievement_type": "daily_sprout",
+        "image_url": "/images/badges/daily-sprout.png",
+        "display_order": 1,
     },
     {
-        "slug": "planet-protector",
-        "badge_name": "Planet Protector",
-        "description": "Earn 1,000 total approved eco points.",
-        "points_requirement": 1000,
+        "slug": "7-day-streak",
+        "badge_name": "7 DAY STREAK",
+        "description": "Complete all required daily tasks for 7 consecutive calendar days.",
+        "points_requirement": None,
         "activity_requirement": None,
-        "category_requirement": None,
-        "image_url": "/images/badges/planet-protector.svg",
+        "category_requirement": "streak",
+        "streak_requirement": 7,
+        "monthly_requirement": False,
+        "achievement_type": "streak_7",
+        "image_url": "/images/badges/7-day-streak.png",
+        "display_order": 2,
+    },
+    {
+        "slug": "30-day-rooted",
+        "badge_name": "30 DAY ROOTED",
+        "description": "Complete all required daily tasks for 30 consecutive calendar days.",
+        "points_requirement": None,
+        "activity_requirement": None,
+        "category_requirement": "streak",
+        "streak_requirement": 30,
+        "monthly_requirement": False,
+        "achievement_type": "streak_30",
+        "image_url": "/images/badges/30-day-rooted.png",
+        "display_order": 3,
+    },
+    {
+        "slug": "monthly-champion",
+        "badge_name": "MONTHLY CHAMPION",
+        "description": "Complete all required tasks for every required day in a calendar month.",
+        "points_requirement": None,
+        "activity_requirement": None,
+        "category_requirement": "monthly",
+        "streak_requirement": None,
+        "monthly_requirement": True,
+        "achievement_type": "monthly_champion",
+        "image_url": "/images/badges/monthly-champion.png",
+        "display_order": 4,
     },
 ]
 
+DEFAULT_BADGES = STREAK_BADGES
+
 
 def seed_reference_data(db: Database) -> None:
-    """Upsert the 8 core eco activities and 5 achievement badges."""
+    """Upsert the 8 core eco activities and strictly the 4 uploaded achievement badges."""
     for activity in DEFAULT_ACTIVITIES:
         db.activities.update_one(
             {"slug": activity["slug"]},
@@ -236,9 +253,17 @@ def seed_reference_data(db: Database) -> None:
             upsert=True,
         )
 
-    for badge in DEFAULT_BADGES:
+    legacy_ids = [
+        doc["_id"]
+        for doc in db.badges.find({"slug": {"$in": LEGACY_BADGE_SLUGS}}, {"_id": 1})
+    ]
+    if legacy_ids:
+        db.student_badges.delete_many({"badge_id": {"$in": legacy_ids}})
+        db.badges.delete_many({"_id": {"$in": legacy_ids}})
+
+    for s_badge in STREAK_BADGES:
         db.badges.update_one(
-            {"slug": badge["slug"]},
-            {"$setOnInsert": badge},
+            {"slug": s_badge["slug"]},
+            {"$set": s_badge},
             upsert=True,
         )

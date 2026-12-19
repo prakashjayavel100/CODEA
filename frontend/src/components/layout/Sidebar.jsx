@@ -2,9 +2,12 @@ import { NavLink, useNavigate } from "react-router-dom";
 import {
   Award,
   BarChart3,
+  BookOpen,
   Building2,
   Camera,
   ClipboardList,
+  Eye,
+  FileText,
   History,
   LayoutDashboard,
   Leaf,
@@ -23,6 +26,7 @@ const STUDENT_NAV = [
   { to: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
   { to: "/activities", label: "Eco Activities", icon: Sprout },
   { to: "/submit", label: "Submit Activity", icon: Camera },
+  { to: "/quiz", label: "Daily Quiz", icon: BookOpen },
   { to: "/leaderboard", label: "Leaderboard", icon: Trophy },
   { to: "/history", label: "My History", icon: History },
   { to: "/badges", label: "Badges & Points", icon: Award },
@@ -31,10 +35,12 @@ const STUDENT_NAV = [
 
 const COLLEGE_NAV = [
   { to: "/college/dashboard", label: "Dashboard Overview", icon: LayoutDashboard },
+  { to: "/college/monitoring", label: "Student Activity Monitoring", icon: Eye },
   { to: "/college/leaderboard", label: "Student Leaderboard", icon: Trophy },
   { to: "/college/students", label: "Manage Students", icon: Users },
   { to: "/college/activities", label: "All Student Activities", icon: ClipboardList },
   { to: "/college/results", label: "Activity Results", icon: BarChart3 },
+  { to: "/college/quiz", label: "Quiz Content", icon: FileText },
   { to: "/college/location", label: "College Location Settings", icon: MapPin },
   { to: "/college/profile", label: "College Profile", icon: Building2 },
 ];
@@ -62,7 +68,7 @@ export default function Sidebar({ open, onClose }) {
       )}
 
       <aside
-        className={`fixed inset-y-0 left-0 z-40 w-72 max-w-[276px] bg-white border-r border-sage-border flex flex-col justify-between transition-transform duration-200 lg:static lg:translate-x-0 ${
+        className={`fixed inset-y-0 left-0 z-40 w-72 max-w-[276px] bg-white border-r border-sage-border flex flex-col justify-between transition-transform duration-200 lg:static lg:h-screen lg:overflow-y-auto lg:shrink-0 lg:translate-x-0 ${
           open ? "translate-x-0" : "-translate-x-full"
         }`}
       >
@@ -92,16 +98,23 @@ export default function Sidebar({ open, onClose }) {
           </div>
 
           {isAdmin && college && (
-            <div className="mx-4 mt-4 rounded-xl bg-sage/60 border border-sage-border p-3">
-              <p className="text-xs font-semibold text-forest uppercase tracking-wide">
-                {college.college_code}
-              </p>
-              <p className="text-sm font-bold text-ink truncate mt-0.5">
-                {college.college_name}
-              </p>
-              <p className="text-xs text-sage-muted truncate">
-                Admin: {college.admin_name}
-              </p>
+            <div className="mx-4 mt-4 rounded-xl bg-sage/60 border border-sage-border p-3 flex items-center gap-3">
+              <Avatar
+                name={college.admin_name || college.college_name}
+                src={college.avatar_url}
+                size="md"
+              />
+              <div className="min-w-0">
+                <p className="text-[11px] font-semibold text-forest uppercase tracking-wide">
+                  {college.college_code}
+                </p>
+                <p className="text-sm font-bold text-ink truncate">
+                  {college.college_name}
+                </p>
+                <p className="text-xs text-sage-muted truncate">
+                  Admin: {college.admin_name}
+                </p>
+              </div>
             </div>
           )}
 

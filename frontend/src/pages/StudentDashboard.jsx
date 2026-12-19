@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
+import StreakAndBadgesSection from "../components/dashboard/StreakAndBadgesSection";
 import {
   AlertCircle,
   ArrowRight,
@@ -152,6 +153,9 @@ export default function StudentDashboard() {
           </div>
         ))}
       </section>
+
+      {/* My Green Streak, Streak Calendar & Achievement Badges */}
+      <StreakAndBadgesSection streakSummary={data.streak_summary} />
 
       {/* C. Progress Bar & G. College Location Card + F. Daily Motivation */}
       <section className="grid grid-cols-1 lg:grid-cols-3 gap-6">

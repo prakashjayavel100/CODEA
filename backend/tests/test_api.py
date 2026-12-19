@@ -614,3 +614,424 @@ def test_error_handling_retry_idempotency_and_admin_high_point_leaderboard(
     with pytest.raises(HTTPException) as exc_info:
         get_db()
     assert exc_info.value.status_code == 503
+
+
+def test_exclusive_10m_lock_and_30_min_window(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    admin_token, _ = _create_college_and_login(client, code="LOCK-C", admin_email="lock@college.edu")
+    s1_token, _ = _create_student_and_login(client, admin_token, suffix="11")
+    s2_token, _ = _create_student_and_login(client, admin_token, suffix="12")
+    h_s1 = {"Authorization": f"Bearer {s1_token}"}
+    h_s2 = {"Authorization": f"Bearer {s2_token}"}
+
+    acts = client.get("/api/activities").json()
+    act_id = acts[0]["id"]
+
+    # 1. Student 1 acquires a 10m Before lock
+    lock_res = client.post(
+        "/api/location-locks/before",
+        headers=h_s1,
+        json={"latitude": 12.9716, "longitude": 77.5946, "activity_id": act_id},
+    )
+    assert lock_res.status_code == 201, lock_res.text
+    lock_data = lock_res.json()
+    assert lock_data["radius_meters"] == 10.0
+    assert lock_data["window_minutes"] == 30
+    assert lock_data["remaining_seconds"] > 1700
+
+    # 2. Student 2 cannot reserve or submit within 10m of Student 1's active spot
+    peer_conflict = client.post(
+        "/api/location-locks/before",
+        headers=h_s2,
+        json={"latitude": 12.97164, "longitude": 77.59463, "activity_id": act_id},
+    )
+    assert peer_conflict.status_code == 409
+    assert "frozen by another student" in peer_conflict.json()["detail"]
+
+    direct_sub_conflict = _submit_pair(
+        client,
+        s2_token,
+        act_id,
+        (201, 202, 203),
+        (204, 205, 206),
+        b_lat="12.97163",
+        b_lon="77.59462",
+        a_lat="12.97164",
+        a_lon="77.59463",
+    )
+    assert direct_sub_conflict.status_code == 409
+
+    # 3. Student 2 CAN inspect peer spots and reserve a spot > 10m away (~22m)
+    active_s2 = client.get("/api/location-locks/active", headers=h_s2)
+    assert active_s2.status_code == 200
+    assert len(active_s2.json()["frozen_peer_spots"]) == 1
+
+    far_lock = client.post(
+        "/api/location-locks/before",
+        headers=h_s2,
+        json={"latitude": 12.97182, "longitude": 77.59460, "activity_id": act_id},
+    )
+    assert far_lock.status_code == 201
+    assert client.delete("/api/location-locks/me", headers=h_s2).json()["released"] == 1
+
+    # 4. 30-minute validity window enforced strictly on backend
+    now = datetime.now(timezone.utc)
+    expired_gps = verify_gps_captures(
+        college_lat=12.9716,
+        college_lon=77.5946,
+        allowed_radius_meters=300.0,
+        before_lat=12.9716,
+        before_lon=77.5946,
+        before_accuracy=15.0,
+        before_timestamp=now,
+        after_lat=12.97165,
+        after_lon=77.59465,
+        after_accuracy=15.0,
+        after_timestamp=now + timedelta(minutes=31),
+    )
+    assert expired_gps.passed is False
+    assert "30-minute validity window" in expired_gps.reason
+
+    # 5. Once Student 1 submits, their lock auto-releases and Student 2 can use that spot
+    _mock_groq_json(
+        monkeypatch,
+        {
+            "activity_match": True,
+            "same_location_visual_match": True,
+            "detected_activity": "Campus Cleanliness",
+            "before_condition": "Litter",
+            "after_condition": "Clean",
+            "improvement_score": 88,
+            "cleaning_summary": "Cleared litter cleanly.",
+            "evidence_quality": "good",
+            "recommendation": "approve",
+            "reason": "Clean campus improvement.",
+        },
+    )
+    s1_sub = _submit_pair(client, s1_token, act_id, (211, 212, 213), (214, 215, 216))
+    assert s1_sub.status_code == 201
+    assert s1_sub.json()["verification_status"] == "Approved"
+
+    assert client.get("/api/location-locks/active", headers=h_s1).json()["my_lock"] is None
+    now_free = client.post(
+        "/api/location-locks/before",
+        headers=h_s2,
+        json={"latitude": 12.9716, "longitude": 77.5946, "activity_id": act_id},
+    )
+    assert now_free.status_code == 201
+
+
+def test_yolo_detection_annotation_and_groq_context(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from app.services.yolo_detection_service import detect_and_annotate_pair  # noqa: E402
+
+    img_dir = BACKEND_DIR.parent / "frontend" / "public" / "images" / "activities"
+    before_bytes = (img_dir / "campus-cleanliness.png").read_bytes()
+    after_bytes = (img_dir / "waste-segregation.png").read_bytes()
+
+    yolo_res = detect_and_annotate_pair(
+        before_bytes=before_bytes,
+        after_bytes=after_bytes,
+        activity={"activity_name": "Campus Cleanliness", "activity_type": "cleaning"},
+    )
+    assert yolo_res.success is True
+    assert yolo_res.model_name == "yolo-world-s.onnx"
+    assert len(yolo_res.before_detections) > 0
+    assert "label" in yolo_res.before_detections[0]
+    assert "confidence" in yolo_res.before_detections[0]
+    assert len(yolo_res.before_detections[0]["bbox"]) == 4
+    assert yolo_res.before_annotated_bytes and len(yolo_res.before_annotated_bytes) > 1000
+    assert yolo_res.after_annotated_bytes and len(yolo_res.after_annotated_bytes) > 1000
+
+    # End-to-end API submission: verify YOLO detections are injected into Groq prompt and annotated images are stored in DB
+    captured_prompts: list[str] = []
+
+    class CaptureGroqResp:
+        status_code = 200
+
+        def json(self):
+            return {
+                "choices": [
+                    {
+                        "message": {
+                            "content": json.dumps(
+                                {
+                                    "activity_match": True,
+                                    "same_location_visual_match": True,
+                                    "detected_activity": "Campus Cleanliness",
+                                    "before_condition": "People collecting litter with bags",
+                                    "after_condition": "Sorted waste bins cleanly maintained",
+                                    "improvement_score": 84,
+                                    "cleaning_summary": "Clear cleanup improvement confirmed.",
+                                    "evidence_quality": "good",
+                                    "recommendation": "approve",
+                                    "reason": "Visible cleanup supported by YOLO and scene audit.",
+                                }
+                            )
+                        }
+                    }
+                ]
+            }
+
+    class CaptureGroqClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def post(self, *args, **kwargs):
+            msgs = kwargs["json"]["messages"]
+            user_text = msgs[1]["content"][0]["text"]
+            captured_prompts.append(user_text)
+            return CaptureGroqResp()
+
+    monkeypatch.setattr("app.services.ai_verification_service.httpx.Client", CaptureGroqClient)
+
+    admin_token, _ = _create_college_and_login(client, code="YOLO-C", admin_email="yolo@college.edu")
+    s_token, _ = _create_student_and_login(client, admin_token, suffix="99")
+    acts = client.get("/api/activities").json()
+    cleaning_id = next(a["id"] for a in acts if a["slug"] == "campus-cleanliness")
+
+    now = datetime.now(timezone.utc)
+    sub_res = client.post(
+        "/api/submissions",
+        headers={"Authorization": f"Bearer {s_token}"},
+        data={
+            "activity_id": cleaning_id,
+            "description": "YOLO verified campus cleanup",
+            "before_latitude": "12.9716",
+            "before_longitude": "77.5946",
+            "before_accuracy": "12",
+            "before_timestamp": now.isoformat(),
+            "after_latitude": "12.97165",
+            "after_longitude": "77.59465",
+            "after_accuracy": "12",
+            "after_timestamp": (now + timedelta(minutes=5)).isoformat(),
+        },
+        files={
+            "before_image": ("before.png", before_bytes, "image/png"),
+            "after_image": ("after.png", after_bytes, "image/png"),
+        },
+    )
+    assert sub_res.status_code == 201, sub_res.text
+    body = sub_res.json()
+    assert body["verification_status"] == "Approved"
+    assert body["yolo_model"] == "yolo-world-s.onnx"
+    assert body["before_annotated_image_url"].startswith("/api/media/")
+    assert body["after_annotated_image_url"].startswith("/api/media/")
+    assert body["yolo_detection_result"]["success"] is True
+    assert any(c["key"] == "yolo_detection" for c in body["verification_checks"])
+
+    # Verify Groq prompt actually received YOLO detection metadata & comparison
+    assert len(captured_prompts) == 1
+    assert "YOLO Model: yolo-world-s.onnx" in captured_prompts[0]
+    assert "YOLO BEFORE Detections:" in captured_prompts[0]
+
+    # Verify annotated images are readable from GridFS via /api/media/...
+    ann_b = client.get(body["before_annotated_image_url"])
+    ann_a = client.get(body["after_annotated_image_url"])
+    assert ann_b.status_code == 200 and ann_b.headers["content-type"] == "image/jpeg"
+    assert ann_a.status_code == 200 and ann_a.headers["content-type"] == "image/jpeg"
+
+    # Partial cleanup should never blindly award full 75/75 points when remaining_items exist
+    _mock_groq_json(
+        monkeypatch,
+        {
+            "activity_match": True,
+            "same_location_visual_match": True,
+            "detected_activity": "Campus Cleanliness",
+            "before_condition": "Several bottles and wrappers on grass",
+            "after_condition": "Large bag cleared but 2 wrappers remain near left border",
+            "cleaning_completion_percent": 68,
+            "cleaned_items": ["Large garbage bag removed", "2 bottles collected"],
+            "remaining_items": ["2 plastic wrappers remain on left lawn"],
+            "improvement_score": 88,
+            "cleaning_summary": "Partial cleanup verified; remaining litter keeps score proportional.",
+            "evidence_quality": "good",
+            "recommendation": "approve",
+            "reason": "Partial cleanup completed; some wrappers still remain.",
+        },
+    )
+    s2_token, _ = _create_student_and_login(client, admin_token, suffix="98")
+    partial_res = _submit_pair(client, s2_token, cleaning_id, (221, 222, 223), (224, 225, 226), desc="Partial cleanup")
+    assert partial_res.status_code == 201, partial_res.text
+    p_body = partial_res.json()
+    assert p_body["verification_status"] == "Approved"
+    assert p_body["improvement_score"] == 68
+    assert p_body["ai_verification_result"]["grade"] == "C"
+    assert len(p_body["ai_verification_result"]["cleaned_items"]) == 2
+    assert len(p_body["ai_verification_result"]["remaining_items"]) == 1
+    assert p_body["points_awarded"] == 51  # round(75 * 0.68) instead of blind full 75 pts!
+
+    # Student cannot delete via admin endpoint (403); College B admin cannot delete College A submission (403)
+    assert client.delete(f"/api/college/submissions/{p_body['id']}", headers={"Authorization": f"Bearer {s2_token}"}).status_code == 403
+    other_admin, _ = _create_college_and_login(client, code="YOLO-OTHER", admin_email="other@college.edu")
+    assert client.delete(f"/api/college/submissions/{p_body['id']}", headers={"Authorization": f"Bearer {other_admin}"}).status_code == 403
+
+    # College A Admin removes student's activity -> submission + GridFS media deleted & 51 pts deducted cleanly
+    del_res = client.delete(
+        f"/api/college/submissions/{p_body['id']}",
+        headers={"Authorization": f"Bearer {admin_token}"},
+    )
+    assert del_res.status_code == 200, del_res.text
+    del_body = del_res.json()
+    assert del_body["deleted"] is True
+    assert del_body["points_revoked"] == 51
+    assert del_body["student_total_points"] == 0
+    assert del_body["student_completed_activities"] == 0
+
+    assert client.get(f"/api/college/submissions/{p_body['id']}", headers={"Authorization": f"Bearer {admin_token}"}).status_code == 404
+    assert client.get(p_body["before_image_url"]).status_code == 404
+    assert client.get(p_body["before_annotated_image_url"]).status_code == 404
+
+
+def test_college_location_update_propagates_to_dashboard_and_student_me(client: TestClient):
+    admin_token, _ = _create_college_and_login(
+        client,
+        code="LOC-SYNC-01",
+        admin_email="locadmin@college.edu",
+        lat=12.9716,
+        lon=77.5946,
+    )
+    student_token, _ = _create_student_and_login(client, admin_token, suffix="LOC01")
+
+    upd = client.put(
+        "/api/colleges/me/location",
+        headers={"Authorization": f"Bearer {admin_token}"},
+        json={
+            "latitude": 11.016844,
+            "longitude": 76.955832,
+            "allowed_radius_meters": 400,
+            "max_gps_accuracy_meters": 150,
+            "address": "Kuniyamuthur Main Campus, Coimbatore",
+            "city": "Coimbatore",
+            "state": "Tamil Nadu",
+        },
+    )
+    assert upd.status_code == 200, upd.text
+    upd_body = upd.json()
+    assert upd_body["latitude"] == pytest.approx(11.016844, abs=1e-6)
+    assert upd_body["longitude"] == pytest.approx(76.955832, abs=1e-6)
+    assert upd_body["city"] == "Coimbatore"
+    assert upd_body["state"] == "Tamil Nadu"
+    assert upd_body["allowed_radius_meters"] == 400
+
+    dash = client.get("/api/college/dashboard", headers={"Authorization": f"Bearer {admin_token}"})
+    assert dash.status_code == 200, dash.text
+    dash_college = dash.json()["college"]
+    assert dash_college["latitude"] == pytest.approx(11.016844, abs=1e-6)
+    assert dash_college["longitude"] == pytest.approx(76.955832, abs=1e-6)
+    assert dash_college["address"] == "Kuniyamuthur Main Campus, Coimbatore"
+    assert dash_college["city"] == "Coimbatore"
+    assert dash_college["state"] == "Tamil Nadu"
+
+    me_res = client.get("/api/auth/me", headers={"Authorization": f"Bearer {student_token}"})
+    assert me_res.status_code == 200, me_res.text
+    c_loc = me_res.json()["student"]["college_location"]
+    assert c_loc["latitude"] == pytest.approx(11.016844, abs=1e-6)
+    assert c_loc["longitude"] == pytest.approx(76.955832, abs=1e-6)
+    assert c_loc["city"] == "Coimbatore"
+    assert c_loc["state"] == "Tamil Nadu"
+
+    # College can raise max_gps_accuracy_meters up to 1000m for indoor/Wi-Fi devices
+    acc_upd = client.put(
+        "/api/colleges/me/location",
+        headers={"Authorization": f"Bearer {admin_token}"},
+        json={
+            "latitude": 11.016844,
+            "longitude": 76.955832,
+            "allowed_radius_meters": 500,
+            "max_gps_accuracy_meters": 300,
+        },
+    )
+    assert acc_upd.status_code == 200, acc_upd.text
+    assert acc_upd.json()["max_gps_accuracy_meters"] == 300.0
+
+    # Same-location jitter check: ~85m drift with 90m & 180m indoor accuracies passes under 300m accuracy limit
+    now = datetime.now(timezone.utc)
+    indoor_jitter_ok = verify_gps_captures(
+        college_lat=11.016844,
+        college_lon=76.955832,
+        allowed_radius_meters=500.0,
+        before_lat=11.016844,
+        before_lon=76.955832,
+        before_accuracy=90.0,
+        before_timestamp=now,
+        after_lat=11.017600,
+        after_lon=76.955832,
+        after_accuracy=180.0,
+        after_timestamp=now + timedelta(minutes=3),
+        max_accuracy_meters=300.0,
+    )
+    assert indoor_jitter_ok.passed is True
+    assert indoor_jitter_ok.same_location_max_meters == 185.0
+
+    # True 300m separation still fails even with coarse accuracies (capped at 250m max)
+    too_far_apart = verify_gps_captures(
+        college_lat=11.016844,
+        college_lon=76.955832,
+        allowed_radius_meters=500.0,
+        before_lat=11.016844,
+        before_lon=76.955832,
+        before_accuracy=180.0,
+        before_timestamp=now,
+        after_lat=11.019550,
+        after_lon=76.955832,
+        after_accuracy=180.0,
+        after_timestamp=now + timedelta(minutes=3),
+        max_accuracy_meters=300.0,
+    )
+    assert too_far_apart.passed is False
+    assert "same-location limit" in too_far_apart.reason
+
+
+def test_student_and_admin_avatar_upload_and_leaderboard_sync(client: TestClient):
+    admin_token, admin_col = _create_college_and_login(
+        client,
+        code="AVATAR-01",
+        admin_email="avataradmin@college.edu",
+        lat=11.0168,
+        lon=76.9558,
+    )
+    assert admin_col["avatar_url"] == ""
+    student_token, student_obj = _create_student_and_login(client, admin_token, suffix="AV1")
+    assert student_obj["avatar_url"] == ""
+
+    # Admin uploads profile photo -> persisted in GridFS and visible on /api/auth/me
+    admin_avatar_bytes = _make_png((20, 120, 60), size=(120, 120))
+    adm_res = client.post(
+        "/api/colleges/me/avatar",
+        headers={"Authorization": f"Bearer {admin_token}"},
+        files={"avatar": ("admin.png", admin_avatar_bytes, "image/png")},
+    )
+    assert adm_res.status_code == 200, adm_res.text
+    admin_url = adm_res.json()["avatar_url"]
+    assert admin_url.startswith("/api/media/")
+    assert client.get(admin_url).status_code == 200
+    assert client.get("/api/auth/me", headers={"Authorization": f"Bearer {admin_token}"}).json()["college"]["avatar_url"] == admin_url
+
+    # Student uploads profile photo -> persisted in GridFS and reflected in /api/leaderboard & /api/college/leaderboard
+    stu_avatar_bytes = _make_png((50, 160, 90), size=(120, 120))
+    stu_res = client.post(
+        "/api/students/me/avatar",
+        headers={"Authorization": f"Bearer {student_token}"},
+        files={"avatar": ("student.png", stu_avatar_bytes, "image/png")},
+    )
+    assert stu_res.status_code == 200, stu_res.text
+    stu_url = stu_res.json()["avatar_url"]
+    assert stu_url.startswith("/api/media/")
+    assert client.get(stu_url).status_code == 200
+
+    lb_student = client.get("/api/leaderboard", headers={"Authorization": f"Bearer {student_token}"}).json()
+    assert lb_student["entries"][0]["avatar_url"] == stu_url
+
+    lb_admin = client.get("/api/college/leaderboard", headers={"Authorization": f"Bearer {admin_token}"}).json()
+    assert lb_admin["entries"][0]["avatar_url"] == stu_url

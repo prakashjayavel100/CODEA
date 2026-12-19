@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from typing import Any
+from datetime import datetime, timezone
+from typing import Any, Optional
 
 from bson import ObjectId
 from fastapi import HTTPException, status
@@ -35,6 +36,7 @@ def serialize_college(college: dict[str, Any]) -> CollegePublicResponse:
         longitude=float(college["longitude"]),
         allowed_radius_meters=float(college.get("allowed_radius_meters", 300.0)),
         max_gps_accuracy_meters=_effective_gps_accuracy(college),
+        avatar_url=college.get("avatar_url", ""),
         created_at=college["created_at"],
         updated_at=college.get("updated_at", college["created_at"]),
     )
@@ -80,11 +82,37 @@ def serialize_student(db: Database, student: dict[str, Any]) -> StudentPublicRes
         completed_activities=int(student.get("completed_activities", 0)),
         badges_earned=int(badges_earned),
         rank=rank,
+        current_streak=int(student.get("current_streak", 0)),
+        longest_streak=int(student.get("longest_streak", 0)),
+        total_qualifying_days=int(student.get("total_qualifying_days", 0)),
+        last_qualifying_date=student.get("last_qualifying_date"),
         is_active=bool(student.get("is_active", True)),
         is_demo=bool(student.get("is_demo", False)),
+        account_status=student.get("account_status", "active"),
+        invitation_status=_compute_effective_invitation_status(student),
+        invitation_created_at=student.get("invitation_created_at"),
+        invitation_sent_at=student.get("invitation_sent_at"),
+        invitation_expires_at=student.get("invitation_expires_at"),
+        invitation_accepted_at=student.get("invitation_accepted_at"),
+        invitation_attempt_count=int(student.get("invitation_attempt_count", 0)),
+        invitation_last_error=student.get("invitation_last_error"),
         college_location=college_location,
         created_at=student["created_at"],
     )
+
+
+def _compute_effective_invitation_status(student: dict[str, Any]) -> Optional[str]:
+    stored = student.get("invitation_status")
+    if not stored:
+        return None
+    if stored in ("Pending", "Sent"):
+        expires_at = student.get("invitation_expires_at")
+        if isinstance(expires_at, datetime):
+            if expires_at.tzinfo is None:
+                expires_at = expires_at.replace(tzinfo=timezone.utc)
+            if expires_at <= datetime.now(timezone.utc):
+                return "Expired"
+    return stored
 
 
 def authenticate_college_admin(db: Database, payload: CollegeLoginRequest) -> CollegeAuthResponse:
@@ -109,7 +137,17 @@ def authenticate_college_admin(db: Database, payload: CollegeLoginRequest) -> Co
 
 def authenticate_student(db: Database, payload: LoginRequest) -> StudentAuthResponse:
     student = db.students.find_one({"email": payload.email})
-    if not student or not verify_password(payload.password, student.get("password_hash", "")):
+    if not student:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid student email or password.",
+        )
+    if student.get("account_status") == "pending":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Your account is pending activation. Please open the activation link sent to your email first.",
+        )
+    if not verify_password(payload.password, student.get("password_hash", "")):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid student email or password.",

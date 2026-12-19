@@ -74,6 +74,10 @@ class CleaningAiEvaluation(BaseModel):
     after_condition: str = Field(..., min_length=3, max_length=500)
     improvement_score: int = Field(..., ge=0, le=100)
     cleanliness_improvement_score: Optional[int] = Field(default=None, ge=0, le=100)
+    cleaning_completion_percent: Optional[int] = Field(default=None, ge=0, le=100)
+    grade: Optional[str] = Field(default=None, max_length=10)
+    cleaned_items: List[str] = Field(default_factory=list)
+    remaining_items: List[str] = Field(default_factory=list)
     cleaning_summary: str = Field(..., min_length=3, max_length=600)
     evidence_quality: Literal["poor", "low", "fair", "medium", "good", "high", "excellent"]
     recommendation: Literal["approve", "reject", "retry"]
@@ -102,6 +106,10 @@ class GeneralActivityAiEvaluation(BaseModel):
     before_condition: str = Field(..., min_length=3, max_length=500)
     after_condition: str = Field(..., min_length=3, max_length=500)
     activity_score: int = Field(..., ge=0, le=100)
+    cleaning_completion_percent: Optional[int] = Field(default=None, ge=0, le=100)
+    grade: Optional[str] = Field(default=None, max_length=10)
+    cleaned_items: List[str] = Field(default_factory=list)
+    remaining_items: List[str] = Field(default_factory=list)
     activity_summary: str = Field(..., min_length=3, max_length=600)
     evidence_quality: Literal["poor", "low", "fair", "medium", "good", "high", "excellent"]
     recommendation: Literal["approve", "reject", "retry"]
@@ -153,6 +161,10 @@ class SubmissionResponse(BaseModel):
 
     before_image_url: str
     after_image_url: str
+    before_annotated_image_url: Optional[str] = None
+    after_annotated_image_url: Optional[str] = None
+    yolo_model: Optional[str] = None
+    yolo_detection_result: Optional[dict[str, Any]] = None
     before_latitude: float
     before_longitude: float
     before_accuracy: Optional[float] = None
@@ -216,6 +228,9 @@ class BadgeResponse(BaseModel):
     points_requirement: Optional[int] = None
     activity_requirement: Optional[int] = None
     category_requirement: Optional[str] = None
+    streak_requirement: Optional[int] = None
+    monthly_requirement: bool = False
+    achievement_type: Optional[str] = None
     image_url: str
     earned: bool = False
     awarded_at: Optional[datetime] = None
@@ -241,6 +256,7 @@ class StudentDashboardResponse(BaseModel):
     recent_activities: List[SubmissionResponse]
     leaderboard_preview: List[LeaderboardEntryResponse]
     daily_motivation: str
+    streak_summary: Optional[dict] = None
 
 
 class CollegeDashboardResponse(BaseModel):

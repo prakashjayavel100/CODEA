@@ -15,7 +15,7 @@ def compute_student_rank(db: Database, student: dict[str, Any], college_only: bo
     completed = int(student.get("completed_activities", 0))
     created_at = student.get("created_at")
 
-    base_filter: dict[str, Any] = {"is_active": {"$ne": False}}
+    base_filter: dict[str, Any] = {"is_active": {"$ne": False}, "is_demo": {"$ne": True}}
     if college_only and student.get("college_id"):
         base_filter["college_id"] = student["college_id"]
 
@@ -42,17 +42,16 @@ def get_leaderboard(
     college_id: Optional[ObjectId] = None,
     current_student: Optional[dict[str, Any]] = None,
     limit: int = 50,
-    include_demo: bool = True,
+    include_demo: bool = False,
 ) -> LeaderboardResponse:
     """Return live leaderboard sorted by approved total_points DESC."""
     query: dict[str, Any] = {"is_active": {"$ne": False}}
     if college_id is not None:
         query["college_id"] = college_id
 
-    demo_exists = db.students.count_documents({**query, "is_demo": True}, limit=1) > 0
-
     if not include_demo:
         query["is_demo"] = {"$ne": True}
+    demo_exists = include_demo and (db.students.count_documents({**query, "is_demo": True}, limit=1) > 0)
 
     total_students = db.students.count_documents(query)
 

@@ -134,12 +134,19 @@ def verify_gps_captures(
             f"GPS accuracy is insufficient: After-photo accuracy ({after_accuracy:.1f} m) exceeds the {max_accuracy:.0f} m threshold. Move to an open area and capture again."
         )
 
-    # Timestamp sanity check
+    # Timestamp sanity & 30-minute Before-to-After validity window check
     b_ts = before_timestamp if before_timestamp.tzinfo else before_timestamp.replace(tzinfo=timezone.utc)
     a_ts = after_timestamp if after_timestamp.tzinfo else after_timestamp.replace(tzinfo=timezone.utc)
     if a_ts < b_ts:
         return _fail(
             "After-activity capture timestamp cannot be earlier than the before-activity capture timestamp."
+        )
+    max_window_minutes = int(settings.BEFORE_AFTER_MAX_MINUTES)
+    elapsed_seconds = (a_ts - b_ts).total_seconds()
+    if elapsed_seconds > max_window_minutes * 60:
+        return _fail(
+            f"The {max_window_minutes}-minute validity window between Before and After photos has expired "
+            f"({elapsed_seconds / 60:.1f} minutes elapsed). Please capture a fresh Before Activity photo."
         )
 
     # College geofence check (both photos must be within registered college radius)
@@ -150,11 +157,28 @@ def verify_gps_captures(
             f"(allowed radius: {allowed_radius_meters:.0f} m). Please perform the activity within the approved campus perimeter."
         )
 
-    # Same-location proximity check
-    if dist_between > same_loc_max:
-        return _fail(
-            f"Before and After photographs were captured {dist_between:.1f} m apart, exceeding the "
-            f"{same_loc_max:.0f} m same-location limit. Both photographs must document the same spot."
+    # Same-location proximity check (factoring in reported GPS uncertainty so standing in the same spot
+    # does not falsely fail due to normal Wi-Fi/indoor coordinate jitter)
+    uncertainty_allowance = 0.5 * (
+        (float(before_accuracy) if before_accuracy is not None else 0.0)
+        + (float(after_accuracy) if after_accuracy is not None else 0.0)
+    )
+    effective_same_loc_max = min(250.0, same_loc_max + uncertainty_allowance)
+    if dist_between > effective_same_loc_max:
+        return GpsVerificationResult(
+            passed=False,
+            status="Failed Verification",
+            reason=(
+                f"Before and After photographs were captured {dist_between:.1f} m apart, exceeding the "
+                f"{effective_same_loc_max:.0f} m same-location limit (base {same_loc_max:.0f} m + GPS accuracy buffer). "
+                "Both photographs must document the same spot."
+            ),
+            college_distance_before=dist_before,
+            college_distance_after=dist_after,
+            distance_between_captures=dist_between,
+            allowed_radius_meters=float(allowed_radius_meters),
+            same_location_max_meters=round(effective_same_loc_max, 1),
+            max_accuracy_meters=max_accuracy,
         )
 
     return GpsVerificationResult(
@@ -165,6 +189,6 @@ def verify_gps_captures(
         college_distance_after=dist_after,
         distance_between_captures=dist_between,
         allowed_radius_meters=float(allowed_radius_meters),
-        same_location_max_meters=same_loc_max,
+        same_location_max_meters=round(effective_same_loc_max, 1),
         max_accuracy_meters=max_accuracy,
     )

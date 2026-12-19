@@ -111,8 +111,20 @@ class StudentPublicResponse(BaseModel):
     completed_activities: int
     badges_earned: int = 0
     rank: Optional[int] = None
+    current_streak: int = 0
+    longest_streak: int = 0
+    total_qualifying_days: int = 0
+    last_qualifying_date: Optional[str] = None
     is_active: bool = True
     is_demo: bool = False
+    account_status: str = "active"
+    invitation_status: Optional[str] = None
+    invitation_created_at: Optional[datetime] = None
+    invitation_sent_at: Optional[datetime] = None
+    invitation_expires_at: Optional[datetime] = None
+    invitation_accepted_at: Optional[datetime] = None
+    invitation_attempt_count: int = 0
+    invitation_last_error: Optional[str] = None
     college_location: Optional[dict] = None
     created_at: datetime
 

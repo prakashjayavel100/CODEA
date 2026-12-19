@@ -4,20 +4,29 @@ import LoadingSpinner from "../components/common/LoadingSpinner";
 import CollegeMap from "../components/maps/CollegeMap";
 import { useAuth } from "../context/AuthContext";
 import { collegeApi, extractErrorMessage } from "../services/api";
+import {
+  formatCoords,
+  getBestEffortCurrentPosition,
+  reverseGeocodeCoords,
+} from "../utils/geo";
 
 export default function CollegeLocation() {
   const { refreshProfile } = useAuth();
   const [locationData, setLocationData] = useState(null);
-  const [lat, setLat] = useState(12.9716);
-  const [lng, setLng] = useState(77.5946);
+  const [lat, setLat] = useState("");
+  const [lng, setLng] = useState("");
   const [radius, setRadius] = useState(300);
-  const [maxAccuracy, setMaxAccuracy] = useState(150);
+  const [maxAccuracy, setMaxAccuracy] = useState(300);
   const [address, setAddress] = useState("");
+  const [city, setCity] = useState("");
+  const [state, setState] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
 
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [locatingGps, setLocatingGps] = useState(false);
   const [searching, setSearching] = useState(false);
+  const [gpsAccuracy, setGpsAccuracy] = useState(null);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
 
@@ -34,6 +43,8 @@ export default function CollegeLocation() {
         setRadius(res.allowed_radius_meters || 300);
         setMaxAccuracy(res.max_gps_accuracy_meters || 150);
         setAddress(res.address || "");
+        setCity(res.city || "");
+        setState(res.state || "");
       } catch (err) {
         if (active) setError(extractErrorMessage(err, "Unable to load college location settings."));
       } finally {
@@ -52,7 +63,7 @@ export default function CollegeLocation() {
     setSearching(true);
     setError("");
     try {
-      const url = `https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(
+      const url = `https://nominatim.openstreetmap.org/search?format=json&addressdetails=1&limit=1&q=${encodeURIComponent(
         searchQuery.trim()
       )}`;
       const res = await fetch(url);
@@ -67,6 +78,12 @@ export default function CollegeLocation() {
       if (match.display_name) {
         setAddress(match.display_name.slice(0, 220));
       }
+      const addrObj = match.address || {};
+      const cityVal =
+        addrObj.city || addrObj.town || addrObj.village || addrObj.municipality || addrObj.county || "";
+      const stateVal = addrObj.state || "";
+      if (cityVal && cityVal.trim().length >= 2) setCity(cityVal.trim().slice(0, 90));
+      if (stateVal && stateVal.trim().length >= 2) setState(stateVal.trim().slice(0, 90));
       setSuccess("Map pin moved to search result. Click 'Save Location Settings' to apply.");
     } catch {
       setError("Address search is unavailable right now. Click on the map or enter coordinates directly.");
@@ -75,23 +92,96 @@ export default function CollegeLocation() {
     }
   };
 
-  const handleUseCurrentGps = () => {
+  const persistLocationUpdate = async ({
+    nextLat,
+    nextLng,
+    nextAddress,
+    nextCity,
+    nextState,
+  }) => {
+    const safeRadius = Math.min(5000, Math.max(50, Number(radius) || 300));
+    const safeAccuracy = Math.min(1000, Math.max(20, Number(maxAccuracy) || 300));
+    const cleanAddress = (nextAddress ?? address).trim();
+    const cleanCity = (nextCity ?? city).trim();
+    const cleanState = (nextState ?? state).trim();
+
+    const updated = await collegeApi.updateLocation({
+      latitude: Number(nextLat),
+      longitude: Number(nextLng),
+      allowed_radius_meters: safeRadius,
+      max_gps_accuracy_meters: safeAccuracy,
+      address: cleanAddress.length >= 3 ? cleanAddress : undefined,
+      city: cleanCity.length >= 2 ? cleanCity : undefined,
+      state: cleanState.length >= 2 ? cleanState : undefined,
+    });
+    setLocationData(updated);
+    setLat(updated.latitude);
+    setLng(updated.longitude);
+    setRadius(updated.allowed_radius_meters);
+    setMaxAccuracy(updated.max_gps_accuracy_meters);
+    setAddress(updated.address || "");
+    setCity(updated.city || "");
+    setState(updated.state || "");
+    await refreshProfile();
+    return updated;
+  };
+
+  const handleUseCurrentGps = async () => {
     setError("");
-    if (!navigator.geolocation) {
-      setError("Browser geolocation is unavailable.");
-      return;
+    setSuccess("");
+    setLocatingGps(true);
+    try {
+      const pos = await getBestEffortCurrentPosition();
+      const nextLat = Number(pos.latitude.toFixed(6));
+      const nextLng = Number(pos.longitude.toFixed(6));
+      setLat(nextLat);
+      setLng(nextLng);
+      setGpsAccuracy(pos.accuracy != null ? Math.round(pos.accuracy) : null);
+
+      const resolved = await reverseGeocodeCoords(nextLat, nextLng);
+      const nextAddress = resolved?.address && resolved.address.length >= 3 ? resolved.address : address;
+      const nextCity = resolved?.city && resolved.city.length >= 2 ? resolved.city : city;
+      const nextState = resolved?.state && resolved.state.length >= 2 ? resolved.state : state;
+
+      if (resolved?.address && resolved.address.length >= 3) setAddress(resolved.address);
+      if (resolved?.city && resolved.city.length >= 2) setCity(resolved.city);
+      if (resolved?.state && resolved.state.length >= 2) setState(resolved.state);
+
+      const updated = await persistLocationUpdate({
+        nextLat,
+        nextLng,
+        nextAddress,
+        nextCity,
+        nextState,
+      });
+
+      const accuracyText =
+        pos.accuracy != null ? ` (±${Math.round(pos.accuracy)} m accuracy)` : "";
+      const accHint =
+        pos.accuracy != null && pos.accuracy > (updated.max_gps_accuracy_meters || 300)
+          ? ` Note: your indoor device reported ±${Math.round(
+              pos.accuracy
+            )} m accuracy, which is higher than your ${Math.round(
+              updated.max_gps_accuracy_meters || 300
+            )} m limit — raise Max GPS Accuracy Limit above ${Math.round(
+              pos.accuracy
+            )} m if testing from this device.`
+          : "";
+      setSuccess(
+        `Current GPS location updated & saved to Admin Dashboard: ${updated.latitude.toFixed(
+          5
+        )}, ${updated.longitude.toFixed(5)}${accuracyText} — ${updated.address}, ${updated.city}.${accHint}`
+      );
+    } catch (err) {
+      setError(
+        err?.response
+          ? extractErrorMessage(err, "GPS coordinates were captured, but failed to save to server.")
+          : err?.message ||
+              "Could not read current GPS location. Please allow location access or click on the map."
+      );
+    } finally {
+      setLocatingGps(false);
     }
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        setLat(Number(pos.coords.latitude.toFixed(6)));
-        setLng(Number(pos.coords.longitude.toFixed(6)));
-        setSuccess("Pin updated to your current GPS position. Click Save to persist.");
-      },
-      () => {
-        setError("Could not read current GPS location. Please allow location access or click on the map.");
-      },
-      { enableHighAccuracy: true, timeout: 10000 }
-    );
   };
 
   const handleSave = async (e) => {
@@ -100,15 +190,10 @@ export default function CollegeLocation() {
     setError("");
     setSuccess("");
     try {
-      const updated = await collegeApi.updateLocation({
-        latitude: Number(lat),
-        longitude: Number(lng),
-        allowed_radius_meters: Number(radius),
-        max_gps_accuracy_meters: Number(maxAccuracy),
-        address: address.trim() || undefined,
+      const updated = await persistLocationUpdate({
+        nextLat: Number(lat),
+        nextLng: Number(lng),
       });
-      setLocationData(updated);
-      await refreshProfile();
       setSuccess(
         `Saved campus coordinates (${updated.latitude.toFixed(5)}, ${updated.longitude.toFixed(
           5
@@ -172,11 +257,12 @@ export default function CollegeLocation() {
             </button>
             <button
               type="button"
+              disabled={locatingGps || saving}
               onClick={handleUseCurrentGps}
-              className="eco-btn-secondary text-xs shrink-0"
+              className="eco-btn-primary text-xs shrink-0"
             >
               <Crosshair className="h-4 w-4" />
-              Use My GPS
+              {locatingGps ? "Updating GPS..." : "Use My GPS & Save"}
             </button>
           </form>
 
@@ -210,11 +296,54 @@ export default function CollegeLocation() {
               id="loc-address"
               type="text"
               required
+              minLength={3}
               value={address}
               onChange={(e) => setAddress(e.target.value)}
               className="eco-input"
             />
           </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label htmlFor="loc-city" className="block text-xs font-semibold text-ink mb-1">
+                City
+              </label>
+              <input
+                id="loc-city"
+                type="text"
+                minLength={2}
+                value={city}
+                onChange={(e) => setCity(e.target.value)}
+                className="eco-input"
+              />
+            </div>
+            <div>
+              <label htmlFor="loc-state" className="block text-xs font-semibold text-ink mb-1">
+                State
+              </label>
+              <input
+                id="loc-state"
+                type="text"
+                minLength={2}
+                value={state}
+                onChange={(e) => setState(e.target.value)}
+                className="eco-input"
+              />
+            </div>
+          </div>
+
+          {locationData && (
+            <div className="rounded-xl border border-sage-border bg-sage/35 px-3 py-2 text-[11px] text-sage-muted space-y-0.5">
+              <p className="font-semibold text-ink">Saved on Admin Dashboard</p>
+              <p className="font-mono">
+                {formatCoords(locationData.latitude, locationData.longitude)}
+                {gpsAccuracy != null ? ` · Last GPS fix ±${gpsAccuracy} m` : ""}
+              </p>
+              <p className="truncate">
+                {locationData.address}, {locationData.city}, {locationData.state}
+              </p>
+            </div>
+          )}
 
           <div>
             <label htmlFor="loc-lat" className="block text-xs font-semibold text-ink mb-1">
@@ -278,7 +407,7 @@ export default function CollegeLocation() {
               id="loc-accuracy"
               type="number"
               min="20"
-              max="300"
+              max="1000"
               step="10"
               required
               value={maxAccuracy}
@@ -286,7 +415,7 @@ export default function CollegeLocation() {
               className="eco-input"
             />
             <p className="text-[11px] text-sage-muted mt-1">
-              Allows indoor/Wi-Fi fixes up to this accuracy tolerance (150 m recommended for laptops &amp; classrooms; 50 m for strict outdoor GPS).
+              Allows indoor/Wi-Fi fixes up to this accuracy tolerance (300 m recommended for laptops &amp; classrooms; 50–100 m for strict outdoor GPS).
             </p>
           </div>
 

@@ -22,7 +22,7 @@ GROQ_CHAT_COMPLETIONS_URL = "https://api.groq.com/openai/v1/chat/completions"
 ACCEPTABLE_EVIDENCE_QUALITIES = {"medium", "fair", "good", "high", "excellent"}
 
 SYSTEM_PROMPT = (
-    "You are a strict, fair Environmental Sustainability Verification Auditor for a school and college platform.\n"
+    "You are a strict, fair Environmental Sustainability Verification Auditor for a college sustainability platform.\n"
     "You receive TWO real-world photographs in order: Image 1 = BEFORE Activity, Image 2 = AFTER Activity.\n"
     "You must perform TWO mandatory verification checks:\n\n"
     "CHECK A — ACTIVITY MATCHING:\n"
@@ -125,6 +125,46 @@ def _extract_json_object(raw_content: str) -> dict[str, Any]:
     return json.loads(cleaned)
 
 
+def _format_yolo_context(yolo_summary: Optional[dict[str, Any]]) -> str:
+    if not yolo_summary:
+        return "YOLO Object Detection: Not available."
+    if not yolo_summary.get("success"):
+        return f"YOLO Object Detection: Unavailable ({yolo_summary.get('error_message', 'skipped')})."
+
+    model_name = yolo_summary.get("model_name", "yolo11n.onnx")
+    b_list = ", ".join(
+        f"{d['label']} ({d['confidence']:.1f}%)" for d in (yolo_summary.get("before_detections") or [])[:12]
+    ) or "none detected"
+    a_list = ", ".join(
+        f"{d['label']} ({d['confidence']:.1f}%)" for d in (yolo_summary.get("after_detections") or [])[:12]
+    ) or "none detected"
+    comp = yolo_summary.get("comparison") or {}
+    return (
+        f"YOLO Model: {model_name}\n"
+        f"YOLO BEFORE Detections: [{b_list}]\n"
+        f"YOLO AFTER Detections: [{a_list}]\n"
+        f"YOLO Comparison Summary: {comp.get('summary', 'N/A')}\n"
+        "IMPORTANT: Use YOLO detections as supporting object evidence ONLY alongside your own direct visual inspection of both images. "
+        "Do NOT award high scores merely because YOLO detected objects; evaluate scene consistency, actual cleaning/eco-action, and visual changes."
+    )
+
+
+def compute_letter_grade(score: Optional[int]) -> str:
+    if score is None:
+        return "N/A"
+    if score >= 90:
+        return "A+"
+    if score >= 80:
+        return "A"
+    if score >= 70:
+        return "B"
+    if score >= 60:
+        return "C"
+    if score >= 40:
+        return "D"
+    return "F"
+
+
 def _build_user_prompt(
     *,
     activity: dict[str, Any],
@@ -133,6 +173,7 @@ def _build_user_prompt(
     gps_summary: str,
     is_cleaning: bool,
     min_score: int,
+    yolo_summary: Optional[dict[str, Any]] = None,
 ) -> str:
     slug = activity.get("slug", "")
     rubric_note = ACTIVITY_RUBRICS.get(slug, activity.get("required_proof", activity["description"]))
@@ -141,13 +182,18 @@ def _build_user_prompt(
 
     if is_cleaning:
         score_section = (
-            "CLEANING IMPROVEMENT SCORE SCALE (0 to 100):\n"
-            "- 0-20: No meaningful improvement, reverse/dirtier after condition, or unrelated images.\n"
-            "- 21-40: Very small improvement.\n"
-            "- 41-60: Moderate improvement.\n"
-            "- 61-80: Good improvement.\n"
-            "- 81-100: Strong visible improvement.\n\n"
-            f"Approval rule: Set recommendation='approve' ONLY if activity_match=true, same_location_visual_match=true, evidence_quality is medium/good/high/excellent, and improvement_score >= {min_score}.\n"
+            "CLEANING IMPROVEMENT SCORE SCALE (0 to 100) & PARTIAL WORK RULES:\n"
+            "- 0-20 (Grade F): No meaningful improvement, reverse/dirtier after condition, or unrelated images.\n"
+            "- 21-40 (Grade D/F): Very small improvement; most litter still remains.\n"
+            "- 41-59 (Grade D — REJECT): Moderate/insufficient cleanup; substantial waste remains uncleaned.\n"
+            "- 60-79 (Grade B/C — PARTIAL APPROVAL): Partial cleanup! Some waste was removed (list in cleaned_items), "
+            "but visible wrappers/bottles/clutter STILL remain in AFTER OR part of the messy BEFORE area was shifted/cropped out of the AFTER camera frame (list in remaining_items).\n"
+            "- 80-100 (Grade A/A+ — FULL APPROVAL): Thorough, clearly visible cleanup across the ENTIRE BEFORE scene with >=85% of litter removed and matching framing.\n\n"
+            "STRICT ANTI-INFLATION AUDIT RULES:\n"
+            "- Inspect ALL areas (left grass, center, right corner, foreground, background) and YOLO object counts.\n"
+            "- If the AFTER photo shifted/zoomed away so dirty zones from BEFORE are outside the frame, cap location_consistency <= 15 and improvement_score <= 74, and record the cropped area in remaining_items.\n"
+            "- If ANY visible waste/wrappers/bottles remain in AFTER, you MUST list them in remaining_items and MUST NOT score above 75.\n"
+            f"- Set recommendation='approve' ONLY if activity_match=true, same_location_visual_match=true, evidence_quality is medium/good/high/excellent, and improvement_score >= {min_score}.\n"
         )
         schema_block = (
             "{\n"
@@ -156,6 +202,9 @@ def _build_user_prompt(
             '  "detected_activity": "Short name of what the images actually show",\n'
             '  "before_condition": "Detailed 1-2 sentence description of Image 1 (BEFORE)",\n'
             '  "after_condition": "Detailed 1-2 sentence description of Image 2 (AFTER)",\n'
+            '  "cleaning_completion_percent": integer (0 to 100),\n'
+            '  "cleaned_items": ["Specific cleaned object or area 1", "Specific cleaned item 2"],\n'
+            '  "remaining_items": ["Specific remaining trash, spot, or cropped-out area (empty [] only if truly clean)"],\n'
             '  "improvement_score": integer (0 to 100, equal to sum of score_breakdown),\n'
             '  "score_breakdown": {\n'
             '    "activity_relevance": integer (0 to 25),\n'
@@ -163,12 +212,12 @@ def _build_user_prompt(
             '    "measurable_impact": integer (0 to 35),\n'
             '    "photo_clarity": integer (0 to 15)\n'
             "  },\n"
-            '  "cleaning_summary": "Clear comparison of initial condition vs final condition and improvement",\n'
+            '  "cleaning_summary": "Clear comparison of what was cleaned vs what remains",\n'
             '  "visual_evidence_details": ["Specific observation 1", "Specific observation 2", "Specific observation 3"],\n'
             '  "improvement_tips": ["Actionable tip or highlight 1", "Actionable tip 2"],\n'
             '  "evidence_quality": "low" | "medium" | "high",\n'
             '  "recommendation": "approve" | "reject" | "retry",\n'
-            '  "reason": "Clear 2-3 sentence explanation of why this passed or failed"\n'
+            '  "reason": "Clear 2-3 sentence explanation citing cleaned items, remaining items, and grade reasoning"\n'
             "}"
         )
     else:
@@ -176,6 +225,7 @@ def _build_user_prompt(
             "ACTIVITY-SPECIFIC VERIFICATION (NON-CLEANING):\n"
             "- Do NOT evaluate this as a trash-cleaning task.\n"
             "- Verify that the photos genuinely fulfill the selected eco-activity's visual evidence criteria.\n"
+            "- List what action/evidence was completed in cleaned_items and any missing steps/gaps in remaining_items.\n"
             f"- Set recommendation='approve' ONLY if activity_match=true, same_location_visual_match=true, evidence_quality is medium/good/high/excellent, and activity_score >= {min_score}.\n"
         )
         schema_block = (
@@ -185,6 +235,9 @@ def _build_user_prompt(
             '  "detected_activity": "Short name of what the images actually show",\n'
             '  "before_condition": "Detailed 1-2 sentence description of Image 1 (BEFORE)",\n'
             '  "after_condition": "Detailed 1-2 sentence description of Image 2 (AFTER)",\n'
+            '  "cleaning_completion_percent": integer (0 to 100),\n'
+            '  "cleaned_items": ["Completed eco-action evidence 1", "Evidence 2"],\n'
+            '  "remaining_items": ["Missing step or unverified aspect if partial, else []"],\n'
             '  "activity_score": integer (0 to 100, equal to sum of score_breakdown),\n'
             '  "score_breakdown": {\n'
             '    "activity_relevance": integer (0 to 25),\n'
@@ -209,7 +262,8 @@ def _build_user_prompt(
         f"Required Proof: {activity.get('required_proof', activity['description'])}\n"
         f"Specific Rubric: {rubric_note}\n"
         f"Student Note: {description}\n"
-        f"GPS Verification Context: {gps_summary}\n\n"
+        f"GPS Verification Context: {gps_summary}\n"
+        f"{_format_yolo_context(yolo_summary)}\n\n"
         f"{score_section}\n"
         "Use recommendation='retry' ONLY if the images are too blurry, dark, or occluded to evaluate.\n"
         "Use recommendation='reject' if the activity does not match, locations differ, no real improvement/action is shown, or evidence is unrelated.\n\n"
@@ -230,6 +284,7 @@ def analyze_before_after_images(
     description: str,
     college_name: str,
     gps_summary: str,
+    yolo_summary: Optional[dict[str, Any]] = None,
 ) -> AiAnalysisOutcome:
     """Send before/after photos to Groq Qwen vision model and validate structured JSON via Pydantic."""
     settings = get_settings()
@@ -280,6 +335,7 @@ def analyze_before_after_images(
         gps_summary=gps_summary,
         is_cleaning=is_cleaning,
         min_score=min_score,
+        yolo_summary=yolo_summary,
     )
 
     try:
@@ -360,14 +416,26 @@ def analyze_before_after_images(
                 parsed_json["cleanliness_improvement_score"] = parsed_json["improvement_score"]
             validated = CleaningAiEvaluation.model_validate(parsed_json)
             score = validated.improvement_score
+            # Prevent inflated 80-100 full scores when AI itself identifies remaining waste or <85% completion
+            if validated.remaining_items:
+                cap = max(60, validated.cleaning_completion_percent or 74)
+                score = min(score, min(cap, 75))
+            if validated.cleaning_completion_percent is not None and validated.cleaning_completion_percent < 85:
+                score = min(score, max(validated.cleaning_completion_percent, 40))
             eval_dict = validated.model_dump()
+            eval_dict["improvement_score"] = score
             eval_dict["cleanliness_improvement_score"] = score
+            eval_dict["grade"] = compute_letter_grade(score)
         else:
             if "activity_score" not in parsed_json and "improvement_score" in parsed_json:
                 parsed_json["activity_score"] = parsed_json["improvement_score"]
             validated = GeneralActivityAiEvaluation.model_validate(parsed_json)
             score = validated.activity_score
+            if validated.remaining_items and validated.cleaning_completion_percent is not None and validated.cleaning_completion_percent < 85:
+                score = min(score, max(validated.cleaning_completion_percent, 40))
             eval_dict = validated.model_dump()
+            eval_dict["activity_score"] = score
+            eval_dict["grade"] = compute_letter_grade(score)
 
         quality_ok = validated.evidence_quality in ACCEPTABLE_EVIDENCE_QUALITIES
 

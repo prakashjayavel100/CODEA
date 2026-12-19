@@ -17,7 +17,7 @@ import VerificationBreakdown from "../components/common/VerificationBreakdown";
 import CollegeMap from "../components/maps/CollegeMap";
 import { useAuth } from "../context/AuthContext";
 import { extractErrorMessage, studentApi } from "../services/api";
-import { haversineMeters } from "../utils/geo";
+import { formatCoords, getEffectiveSameLocationLimit, haversineMeters } from "../utils/geo";
 
 export default function SubmitActivity() {
   const [searchParams] = useSearchParams();
@@ -29,6 +29,11 @@ export default function SubmitActivity() {
 
   const [beforeCapture, setBeforeCapture] = useState(null);
   const [afterCapture, setAfterCapture] = useState(null);
+  const [activeLock, setActiveLock] = useState(null);
+  const [frozenPeerSpots, setFrozenPeerSpots] = useState([]);
+  const [remainingSeconds, setRemainingSeconds] = useState(0);
+  const [lockingSpot, setLockingSpot] = useState(false);
+  const [lockError, setLockError] = useState("");
 
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
@@ -46,18 +51,32 @@ export default function SubmitActivity() {
     }
   };
 
+  const loadActiveLocks = async () => {
+    try {
+      const locksRes = await studentApi.getActiveLocks();
+      setFrozenPeerSpots(Array.isArray(locksRes?.frozen_peer_spots) ? locksRes.frozen_peer_spots : []);
+    } catch {
+      // Non-blocking map lock refresh
+    }
+  };
+
   useEffect(() => {
     let active = true;
     async function load() {
       setLoading(true);
       try {
-        const [list, recent] = await Promise.all([
+        const [list, recent, locksRes] = await Promise.all([
           studentApi.listActivities(),
           studentApi.listMySubmissions("All").catch(() => []),
+          studentApi.getActiveLocks().catch(() => null),
+          refreshProfile().catch(() => null),
         ]);
         if (!active) return;
         setActivities(list);
         setRecentSubmissions(Array.isArray(recent) ? recent.slice(0, 4) : []);
+        if (locksRes?.frozen_peer_spots) {
+          setFrozenPeerSpots(locksRes.frozen_peer_spots);
+        }
         const requestedId = searchParams.get("activityId");
         const matched = list.find((item) => item.id === requestedId);
         setActivityId(matched ? matched.id : list[0]?.id || "");
@@ -80,6 +99,75 @@ export default function SubmitActivity() {
     };
   }, [beforeCapture, afterCapture]);
 
+  useEffect(() => {
+    if (!activeLock?.expires_at) {
+      setRemainingSeconds(0);
+      return undefined;
+    }
+    const updateTick = () => {
+      const secs = Math.max(0, Math.floor((new Date(activeLock.expires_at).getTime() - Date.now()) / 1000));
+      setRemainingSeconds(secs);
+    };
+    updateTick();
+    const timer = setInterval(updateTick, 1000);
+    return () => clearInterval(timer);
+  }, [activeLock]);
+
+  const handleBeforeCaptureWithLock = async (payload) => {
+    setLockError("");
+    setError("");
+    if (!payload) {
+      setBeforeCapture(null);
+      setActiveLock(null);
+      return;
+    }
+    setLockingSpot(true);
+    try {
+      const lock = await studentApi.acquireBeforeLock({
+        latitude: payload.latitude,
+        longitude: payload.longitude,
+        activity_id: activityId || undefined,
+      });
+      if (beforeCapture?.previewUrl) URL.revokeObjectURL(beforeCapture.previewUrl);
+      if (afterCapture?.previewUrl) URL.revokeObjectURL(afterCapture.previewUrl);
+      setBeforeCapture(payload);
+      setAfterCapture(null);
+      setActiveLock(lock);
+      setRemainingSeconds(Number(lock.remaining_seconds ?? 1800));
+      await loadActiveLocks();
+    } catch (err) {
+      if (payload.previewUrl) URL.revokeObjectURL(payload.previewUrl);
+      setBeforeCapture(null);
+      setAfterCapture(null);
+      setActiveLock(null);
+      setLockError(
+        extractErrorMessage(
+          err,
+          "Could not reserve this 10m Before Activity location. Please move to an unreserved campus spot."
+        )
+      );
+      await loadActiveLocks();
+    } finally {
+      setLockingSpot(false);
+    }
+  };
+
+  const handleRetakeBefore = async () => {
+    setLockError("");
+    if (beforeCapture?.previewUrl) URL.revokeObjectURL(beforeCapture.previewUrl);
+    if (afterCapture?.previewUrl) URL.revokeObjectURL(afterCapture.previewUrl);
+    setBeforeCapture(null);
+    setAfterCapture(null);
+    setActiveLock(null);
+    setRemainingSeconds(0);
+    try {
+      await studentApi.releaseBeforeLock();
+      await loadActiveLocks();
+    } catch {
+      // Safe best-effort release
+    }
+  };
+
   const collegeLocation = student?.college_location;
   const distanceBetween =
     beforeCapture && afterCapture
@@ -90,11 +178,18 @@ export default function SubmitActivity() {
           afterCapture.longitude
         )
       : null;
+  const effectiveSameLocLimit = getEffectiveSameLocationLimit(
+    beforeCapture?.accuracy,
+    afterCapture?.accuracy,
+    50
+  );
 
   const readyToSubmit = Boolean(
     activityId &&
       beforeCapture?.file &&
       beforeCapture?.latitude != null &&
+      activeLock &&
+      remainingSeconds > 0 &&
       afterCapture?.file &&
       afterCapture?.latitude != null &&
       description.trim().length >= 5
@@ -137,7 +232,9 @@ export default function SubmitActivity() {
       setDescription("");
       setBeforeCapture(null);
       setAfterCapture(null);
-      await Promise.all([refreshProfile(), loadRecentSubmissions()]);
+      setActiveLock(null);
+      setRemainingSeconds(0);
+      await Promise.all([refreshProfile(), loadRecentSubmissions(), loadActiveLocks()]);
     } catch (err) {
       setError(extractErrorMessage(err, "Submission failed. Please check your GPS captures and try again."));
     } finally {
@@ -176,9 +273,6 @@ export default function SubmitActivity() {
         <h1 className="font-display text-2xl sm:text-3xl font-bold text-ink mt-1">
           Submit Environmental Activity
         </h1>
-        <p className="text-sm text-sage-muted mt-1">
-          Capture live Before and After photographs inside your registered campus geofence. File uploads are disabled for authentic verification.
-        </p>
       </div>
 
       {/* Honest In-Flight Verification Progress (never claims approval before backend responds) */}
@@ -196,8 +290,9 @@ export default function SubmitActivity() {
               {Math.round(collegeLocation?.max_gps_accuracy_meters || 150)}m accuracy limit)...
             </li>
             <li>Uploading Before &amp; After photos to centralized MongoDB storage...</li>
-            <li>Checking activity images against selected activity rubric...</li>
-            <li>Comparing Before &amp; After photographs with Groq Qwen Vision...</li>
+            <li>Running YOLO object detection &amp; drawing bounding boxes on both images...</li>
+            <li>Checking activity relevance against selected eco-activity rubric...</li>
+            <li>Comparing Before &amp; After evidence with Groq Qwen Vision...</li>
             <li>Awaiting final backend verification decision...</li>
           </ul>
         </div>
@@ -225,28 +320,10 @@ export default function SubmitActivity() {
             <StatusBadge status={result.verification_status} />
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div className="space-y-1">
-              <p className="text-[11px] font-bold uppercase text-forest">Saved Before Photo (DB)</p>
-              <SubmissionPhoto
-                src={result.before_image_url}
-                alt="Saved Before photo"
-                className="h-44 w-full rounded-xl border border-sage-border bg-white"
-              />
-            </div>
-            <div className="space-y-1">
-              <p className="text-[11px] font-bold uppercase text-forest">Saved After Photo (DB)</p>
-              <SubmissionPhoto
-                src={result.after_image_url}
-                alt="Saved After photo"
-                className="h-44 w-full rounded-xl border border-sage-border bg-white"
-              />
-            </div>
-          </div>
-
           <VerificationBreakdown
             submission={result}
             currentStudentPoints={student?.total_points}
+            showOriginalImages={true}
           />
 
           <div className="flex flex-wrap gap-3">
@@ -308,10 +385,10 @@ export default function SubmitActivity() {
               {distanceBetween != null && (
                 <span
                   className={`text-xs font-semibold ${
-                    distanceBetween <= 50 ? "text-forest" : "text-red-700"
+                    distanceBetween <= effectiveSameLocLimit ? "text-forest" : "text-red-700"
                   }`}
                 >
-                  Distance between captures: {distanceBetween} m (limit 50 m)
+                  Distance between captures: {distanceBetween} m (limit {effectiveSameLocLimit} m)
                 </span>
               )}
             </div>
@@ -319,8 +396,13 @@ export default function SubmitActivity() {
             <GpsCameraCapture
               beforeCapture={beforeCapture}
               afterCapture={afterCapture}
-              onCaptureBefore={setBeforeCapture}
+              onCaptureBefore={handleBeforeCaptureWithLock}
               onCaptureAfter={setAfterCapture}
+              onRetakeBefore={handleRetakeBefore}
+              activeLock={activeLock}
+              remainingSeconds={remainingSeconds}
+              lockingSpot={lockingSpot}
+              lockError={lockError}
               collegeLocation={collegeLocation}
               disabled={submitting}
             />
@@ -403,8 +485,14 @@ export default function SubmitActivity() {
                       }
                     : null
                 }
+                frozenSpots={frozenPeerSpots}
                 heightClass="h-60"
               />
+              <p className="text-[11px] text-sage-muted font-mono">
+                Campus Center: {formatCoords(collegeLocation.latitude, collegeLocation.longitude)} ·
+                Radius: {Math.round(collegeLocation.allowed_radius_meters || 300)} m · Max Accuracy:{" "}
+                {Math.round(collegeLocation.max_gps_accuracy_meters || 300)} m
+              </p>
             </div>
           )}
 
@@ -440,7 +528,7 @@ export default function SubmitActivity() {
               <li>Both Before &amp; After camera photos required</li>
               <li>Both GPS captures within {Math.round(collegeLocation?.allowed_radius_meters || 300)}m of campus</li>
               <li>GPS accuracy within {Math.round(collegeLocation?.max_gps_accuracy_meters || 150)}m</li>
-              <li>Capture spots within 50m of each other</li>
+              <li>Capture spots within {effectiveSameLocLimit}m (same spot + GPS buffer)</li>
               <li>Groq Qwen AI score &ge; {selectedActivity?.minimum_ai_score || 60}/100</li>
             </ul>
           </div>

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { AlertCircle, Crown, Globe, Medal, RefreshCw, Trophy, Users } from "lucide-react";
+import { AlertCircle, Crown, Globe, Medal, RefreshCw, Trophy } from "lucide-react";
 import Avatar from "../components/common/Avatar";
 import LoadingSpinner from "../components/common/LoadingSpinner";
 import { extractErrorMessage, studentApi } from "../services/api";
@@ -7,15 +7,14 @@ import { extractErrorMessage, studentApi } from "../services/api";
 export default function Leaderboard() {
   const [data, setData] = useState(null);
   const [scope, setScope] = useState("college");
-  const [includeDemo, setIncludeDemo] = useState(true);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
-  const loadLeaderboard = async (activeScope = scope, demoFlag = includeDemo) => {
+  const loadLeaderboard = async (activeScope = scope) => {
     setLoading(true);
     setError("");
     try {
-      const res = await studentApi.getLeaderboard(activeScope, demoFlag);
+      const res = await studentApi.getLeaderboard(activeScope, false);
       setData(res);
     } catch (err) {
       setError(extractErrorMessage(err, "Unable to load the leaderboard."));
@@ -25,8 +24,8 @@ export default function Leaderboard() {
   };
 
   useEffect(() => {
-    loadLeaderboard(scope, includeDemo);
-  }, [scope, includeDemo]);
+    loadLeaderboard(scope);
+  }, [scope]);
 
   if (loading && !data) {
     return <LoadingSpinner label="Loading live sustainability rankings..." />;
@@ -88,20 +87,9 @@ export default function Leaderboard() {
             {scope === "college" ? "My College Leaderboard" : "Inter-College View"}
           </button>
 
-          {(data?.includes_demo_accounts || !includeDemo) && (
-            <button
-              type="button"
-              onClick={() => setIncludeDemo((v) => !v)}
-              className="eco-btn-secondary text-xs"
-            >
-              <Users className="h-4 w-4" />
-              {includeDemo ? "Showing Real + Demo Accounts" : "Showing Real Students Only"}
-            </button>
-          )}
-
           <button
             type="button"
-            onClick={() => loadLeaderboard(scope, includeDemo)}
+            onClick={() => loadLeaderboard(scope)}
             className="eco-btn-secondary text-xs"
           >
             <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
@@ -126,11 +114,6 @@ export default function Leaderboard() {
             </p>
           </div>
         </div>
-        {data?.includes_demo_accounts && (
-          <span className="inline-flex items-center rounded-full bg-white/15 border border-white/25 px-3 py-1 text-xs font-medium text-emerald-50">
-            Demo accounts are clearly marked with a Demo badge
-          </span>
-        )}
       </div>
 
       {topThree.length > 0 && (
@@ -149,11 +132,6 @@ export default function Leaderboard() {
                     <Medal className="h-3.5 w-3.5" />
                     {style.label}
                   </span>
-                  {entry.is_demo && (
-                    <span className="rounded-full bg-slate-100 border border-slate-300 px-2 py-0.5 text-[10px] font-semibold text-slate-600">
-                      Demo
-                    </span>
-                  )}
                 </div>
 
                 <div className="flex items-center gap-3.5">
@@ -179,10 +157,10 @@ export default function Leaderboard() {
       )}
 
       <div className="eco-card overflow-hidden">
-        <div className="overflow-x-auto">
+        <div className="max-h-[380px] overflow-y-auto overflow-x-auto">
           <table className="w-full text-left border-collapse">
-            <thead>
-              <tr className="border-b border-sage-border bg-sage/40 text-xs font-bold uppercase tracking-wide text-sage-muted">
+            <thead className="sticky top-0 z-10 bg-sage/95 backdrop-blur-sm">
+              <tr className="border-b border-sage-border text-xs font-bold uppercase tracking-wide text-sage-muted">
                 <th className="py-3.5 px-4">Rank</th>
                 <th className="py-3.5 px-4">Student</th>
                 <th className="py-3.5 px-4 hidden md:table-cell">College</th>
@@ -223,11 +201,6 @@ export default function Leaderboard() {
                               {entry.is_current_student && (
                                 <span className="rounded-full bg-forest px-2 py-0.5 text-[10px] font-semibold text-white">
                                   You
-                                </span>
-                              )}
-                              {entry.is_demo && (
-                                <span className="rounded-full bg-slate-100 border border-slate-300 px-2 py-0.5 text-[10px] font-semibold text-slate-600">
-                                  Demo
                                 </span>
                               )}
                             </p>

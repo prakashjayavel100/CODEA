@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { resolveAssetUrl } from "../../services/api";
 
 function getInitials(name = "") {
@@ -14,6 +14,10 @@ function getInitials(name = "") {
 
 export default function Avatar({ name, src, size = "md", className = "" }) {
   const [imgError, setImgError] = useState(false);
+
+  useEffect(() => {
+    setImgError(false);
+  }, [src]);
 
   const sizeMap = {
     sm: "h-8 w-8 text-xs",

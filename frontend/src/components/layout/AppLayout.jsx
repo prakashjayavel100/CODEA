@@ -7,7 +7,7 @@ export default function AppLayout() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
 
   return (
-    <div className="min-h-screen bg-cream flex flex-col lg:flex-row">
+    <div className="min-h-screen lg:h-screen lg:overflow-hidden bg-cream flex flex-col lg:flex-row">
       <header className="sticky top-0 z-20 flex items-center justify-between bg-white border-b border-sage-border px-4 py-3 lg:hidden">
         <div className="flex items-center gap-2">
           <div className="h-8 w-8 rounded-lg bg-forest text-white flex items-center justify-center">
@@ -29,7 +29,7 @@ export default function AppLayout() {
 
       <Sidebar open={sidebarOpen} onClose={() => setSidebarOpen(false)} />
 
-      <main className="flex-1 min-w-0 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
+      <main className="flex-1 min-w-0 lg:h-screen lg:overflow-y-auto px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
         <div className="mx-auto max-w-6xl">
           <Outlet />
         </div>

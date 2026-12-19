@@ -16,7 +16,7 @@ router = APIRouter(tags=["Leaderboard"])
 def read_student_leaderboard(
     scope: str = Query(default="college", pattern="^(college|global)$"),
     limit: int = Query(default=50, ge=1, le=100),
-    include_demo: bool = Query(default=True),
+    include_demo: bool = Query(default=False),
     current_student: dict[str, Any] = Depends(get_current_student),
     db: Database = Depends(get_db),
 ) -> LeaderboardResponse:
@@ -33,7 +33,7 @@ def read_student_leaderboard(
 @router.get("/api/college/leaderboard", response_model=LeaderboardResponse)
 def read_college_leaderboard(
     limit: int = Query(default=50, ge=1, le=100),
-    include_demo: bool = Query(default=True),
+    include_demo: bool = Query(default=False),
     college: dict[str, Any] = Depends(get_current_college_admin),
     db: Database = Depends(get_db),
 ) -> LeaderboardResponse:

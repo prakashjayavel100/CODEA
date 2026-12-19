@@ -1,20 +1,19 @@
 import { useEffect, useState } from "react";
-import { AlertCircle, Medal, RefreshCw, Trophy, Users } from "lucide-react";
+import { AlertCircle, Medal, RefreshCw, Trophy } from "lucide-react";
 import Avatar from "../components/common/Avatar";
 import LoadingSpinner from "../components/common/LoadingSpinner";
 import { collegeApi, extractErrorMessage } from "../services/api";
 
 export default function CollegeLeaderboard() {
   const [data, setData] = useState(null);
-  const [includeDemo, setIncludeDemo] = useState(true);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
-  const loadLeaderboard = async (demoFlag = includeDemo) => {
+  const loadLeaderboard = async () => {
     setLoading(true);
     setError("");
     try {
-      const res = await collegeApi.getLeaderboard(demoFlag);
+      const res = await collegeApi.getLeaderboard(false);
       setData(res);
     } catch (err) {
       setError(extractErrorMessage(err, "Unable to load college leaderboard."));
@@ -24,8 +23,8 @@ export default function CollegeLeaderboard() {
   };
 
   useEffect(() => {
-    loadLeaderboard(includeDemo);
-  }, [includeDemo]);
+    loadLeaderboard();
+  }, []);
 
   if (loading && !data) {
     return <LoadingSpinner label="Loading college leaderboard..." />;
@@ -78,19 +77,9 @@ export default function CollegeLeaderboard() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
-          {(data?.includes_demo_accounts || !includeDemo) && (
-            <button
-              type="button"
-              onClick={() => setIncludeDemo((v) => !v)}
-              className="eco-btn-secondary text-xs"
-            >
-              <Users className="h-4 w-4" />
-              {includeDemo ? "Showing Real + Demo Accounts" : "Showing Real Students Only"}
-            </button>
-          )}
           <button
             type="button"
-            onClick={() => loadLeaderboard(includeDemo)}
+            onClick={loadLeaderboard}
             className="eco-btn-secondary text-xs"
           >
             <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
@@ -110,11 +99,6 @@ export default function CollegeLeaderboard() {
                     <Medal className="h-3.5 w-3.5" />
                     {style.label}
                   </span>
-                  {entry.is_demo && (
-                    <span className="rounded-full bg-slate-100 border border-slate-300 px-2 py-0.5 text-[10px] font-semibold text-slate-600">
-                      Demo
-                    </span>
-                  )}
                 </div>
 
                 <div className="flex items-center gap-3.5">
@@ -136,10 +120,10 @@ export default function CollegeLeaderboard() {
       )}
 
       <div className="eco-card overflow-hidden">
-        <div className="overflow-x-auto">
+        <div className="max-h-[400px] overflow-y-auto overflow-x-auto">
           <table className="w-full text-left border-collapse text-sm">
-            <thead>
-              <tr className="border-b border-sage-border bg-sage/40 text-xs font-bold uppercase tracking-wide text-sage-muted">
+            <thead className="sticky top-0 z-10 bg-sage/95 backdrop-blur-sm">
+              <tr className="border-b border-sage-border text-xs font-bold uppercase tracking-wide text-sage-muted">
                 <th className="py-3.5 px-4">Rank</th>
                 <th className="py-3.5 px-4">Student Name</th>
                 <th className="py-3.5 px-4 hidden sm:table-cell">Department / Class</th>
@@ -162,11 +146,6 @@ export default function CollegeLeaderboard() {
                       <div className="flex items-center gap-3">
                         <Avatar name={entry.full_name} src={entry.avatar_url} size="sm" />
                         <span className="font-semibold text-ink">{entry.full_name}</span>
-                        {entry.is_demo && (
-                          <span className="rounded-full bg-slate-100 border border-slate-300 px-2 py-0.5 text-[10px] font-semibold text-slate-600">
-                            Demo
-                          </span>
-                        )}
                       </div>
                     </td>
                     <td className="py-3.5 px-4 text-sage-muted hidden sm:table-cell">

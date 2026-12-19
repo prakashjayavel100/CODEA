@@ -14,6 +14,7 @@ from app.services.history_service import (
 )
 from app.services.submission_service import (
     create_camera_submission,
+    delete_college_submission,
     retry_submission_ai_verification,
 )
 from app.utils.security import get_current_college_admin, get_current_student
@@ -123,3 +124,12 @@ def get_college_submission_detail(
     db: Database = Depends(get_db),
 ) -> SubmissionResponse:
     return get_college_submission(db=db, college=college, submission_id=submission_id)
+
+
+@router.delete("/api/college/submissions/{submission_id}")
+def remove_college_submission(
+    submission_id: str,
+    college: dict[str, Any] = Depends(get_current_college_admin),
+    db: Database = Depends(get_db),
+) -> dict[str, Any]:
+    return delete_college_submission(db=db, college=college, submission_id=submission_id)

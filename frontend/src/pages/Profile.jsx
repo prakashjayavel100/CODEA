@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { AlertCircle, CheckCircle2, Lock, Save, User } from "lucide-react";
+import { AlertCircle, Camera, CheckCircle2, Lock, Save, User } from "lucide-react";
 import Avatar from "../components/common/Avatar";
 import LoadingSpinner from "../components/common/LoadingSpinner";
 import { useAuth } from "../context/AuthContext";
@@ -18,6 +18,7 @@ export default function Profile() {
 
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [uploadingAvatar, setUploadingAvatar] = useState(false);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
 
@@ -70,6 +71,27 @@ export default function Profile() {
     }
   };
 
+  const handleAvatarUpload = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setError("");
+    setSuccess("");
+    setUploadingAvatar(true);
+    try {
+      const fd = new FormData();
+      fd.append("avatar", file);
+      const updated = await studentApi.uploadAvatar(fd);
+      setProfile(updated);
+      setStudent(updated);
+      setSuccess("Profile photo updated — now visible on your profile and leaderboard.");
+    } catch (err) {
+      setError(extractErrorMessage(err, "Could not upload profile photo."));
+    } finally {
+      setUploadingAvatar(false);
+    }
+  };
+
   if (loading) {
     return <LoadingSpinner label="Loading your student profile..." />;
   }
@@ -90,14 +112,27 @@ export default function Profile() {
         <div className="eco-card p-6 flex flex-col md:flex-row md:items-center justify-between gap-6">
           <div className="flex items-center gap-4">
             <Avatar name={profile.full_name} src={profile.avatar_url} size="xl" />
-            <div>
-              <h2 className="font-display text-xl font-bold text-ink">{profile.full_name}</h2>
-              <p className="text-sm text-sage-muted">
-                {profile.college_name} · {profile.institution_type}
-              </p>
-              <p className="text-xs text-sage-muted mt-1">
-                Joined {new Date(profile.created_at).toLocaleDateString()}
-              </p>
+            <div className="space-y-1.5">
+              <div>
+                <h2 className="font-display text-xl font-bold text-ink">{profile.full_name}</h2>
+                <p className="text-sm text-sage-muted">
+                  {profile.college_name} · College Student
+                </p>
+                <p className="text-xs text-sage-muted mt-0.5">
+                  Joined {new Date(profile.created_at).toLocaleDateString()}
+                </p>
+              </div>
+              <label className="inline-flex items-center gap-1.5 rounded-lg border border-sage-border bg-cream hover:bg-sage px-3 py-1.5 text-xs font-semibold text-forest cursor-pointer">
+                <Camera className="h-3.5 w-3.5" />
+                <span>{uploadingAvatar ? "Uploading..." : "Upload Profile Photo"}</span>
+                <input
+                  type="file"
+                  accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
+                  disabled={uploadingAvatar}
+                  onChange={handleAvatarUpload}
+                  className="hidden"
+                />
+              </label>
             </div>
           </div>
 
@@ -205,7 +240,7 @@ export default function Profile() {
 
           <div>
             <label htmlFor="prof-dept" className="block text-xs font-semibold text-ink mb-1.5">
-              Department / Class
+              Department
             </label>
             <input
               id="prof-dept"
